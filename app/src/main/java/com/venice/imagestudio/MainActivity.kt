@@ -144,11 +144,18 @@ fun StudioScreen() {
     }
     fun pickPhoto() = picker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
 
+    fun clearAll() {
+        inputBytes = null; inputBitmap = null
+        resultBytes = null; resultBitmap = null
+        showBefore = false; error = null
+    }
+
     fun doSave() {
         val bytes = resultBytes ?: return
         try {
             val name = ImageUtils.saveToGallery(context, bytes)
-            Toast.makeText(context, "Saved to Pictures/VeniceStudio ($name)", Toast.LENGTH_LONG).show()
+            Toast.makeText(context, "Saved to your phone: Pictures/VeniceStudio ($name)", Toast.LENGTH_LONG).show()
+            clearAll() // start fresh after downloading
         } catch (e: Exception) {
             Toast.makeText(context, "Save failed: ${e.message}", Toast.LENGTH_LONG).show()
         }
@@ -198,6 +205,9 @@ fun StudioScreen() {
             Text("Venice Studio", fontSize = 22.sp, fontWeight = FontWeight.Bold, color = TextMain, modifier = Modifier.weight(1f))
             if (inputBitmap != null && resultBitmap != null) {
                 SegmentToggle(showBefore) { showBefore = it }
+            }
+            if ((inputBitmap != null || resultBitmap != null) && !busy) {
+                TextButton(onClick = { clearAll() }) { Text("Clear", color = Accent) }
             }
             IconButton(onClick = { showSettings = true }) {
                 Icon(Icons.Default.Settings, contentDescription = "Settings", tint = TextMain)
