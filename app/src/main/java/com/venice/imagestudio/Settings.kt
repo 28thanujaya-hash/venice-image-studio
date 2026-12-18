@@ -39,6 +39,12 @@ class Prefs(context: Context) {
     var editModel: String
         get() = sp.getString("edit_model", VeniceApi.FALLBACK_EDIT.first()) ?: VeniceApi.FALLBACK_EDIT.first()
         set(v) = sp.edit().putString("edit_model", v).apply()
+    var textVideoModel: String
+        get() = sp.getString("text_video_model", VeniceApi.FALLBACK_TEXT_VIDEO.first()) ?: VeniceApi.FALLBACK_TEXT_VIDEO.first()
+        set(v) = sp.edit().putString("text_video_model", v).apply()
+    var imageVideoModel: String
+        get() = sp.getString("image_video_model", VeniceApi.FALLBACK_IMAGE_VIDEO.first()) ?: VeniceApi.FALLBACK_IMAGE_VIDEO.first()
+        set(v) = sp.edit().putString("image_video_model", v).apply()
     var uncensoredOnly: Boolean
         get() = sp.getBoolean("uncensored_only", true)
         set(v) = sp.edit().putBoolean("uncensored_only", v).apply()
@@ -49,6 +55,8 @@ fun SettingsScreen(
     prefs: Prefs,
     createModels: List<ModelInfo>,
     editModels: List<ModelInfo>,
+    textVideoModels: List<ModelInfo>,
+    imageVideoModels: List<ModelInfo>,
     modelsError: String?,
     onReloadModels: () -> Unit,
     onClose: () -> Unit,
@@ -59,6 +67,8 @@ fun SettingsScreen(
     var uncensoredOnly by remember { mutableStateOf(prefs.uncensoredOnly) }
     var createModel by remember { mutableStateOf(prefs.createModel) }
     var editModel by remember { mutableStateOf(prefs.editModel) }
+    var textVideoModel by remember { mutableStateOf(prefs.textVideoModel) }
+    var imageVideoModel by remember { mutableStateOf(prefs.imageVideoModel) }
 
     fun saveAndClose() {
         val clean = VeniceApi.cleanKey(key)
@@ -67,6 +77,8 @@ fun SettingsScreen(
         prefs.uncensoredOnly = uncensoredOnly
         prefs.createModel = createModel
         prefs.editModel = editModel
+        prefs.textVideoModel = textVideoModel
+        prefs.imageVideoModel = imageVideoModel
         onClose()
     }
 
@@ -150,6 +162,8 @@ fun SettingsScreen(
 
         ModelList("Model for creating from a description", createModels, uncensoredOnly, createModel) { createModel = it; prefs.createModel = it }
         ModelList("Model for editing a photo", editModels, uncensoredOnly, editModel) { editModel = it; prefs.editModel = it }
+        ModelList("Model for video from a description", textVideoModels, uncensoredOnly, textVideoModel) { textVideoModel = it; prefs.textVideoModel = it }
+        ModelList("Model for video from a photo", imageVideoModels, uncensoredOnly, imageVideoModel) { imageVideoModel = it; prefs.imageVideoModel = it }
         Spacer(Modifier.height(8.dp))
     }
 }
@@ -183,6 +197,7 @@ private fun ModelList(
                     Text(m.name, color = TextMain, fontSize = 15.sp)
                     if (m.name != m.id) Text(m.id, color = TextDim, fontSize = 12.sp)
                     if (m.maxImages > 1) Text("Up to ${m.maxImages} photos", color = Accent, fontSize = 12.sp)
+                    if (m.durations.isNotEmpty()) Text("Lengths: ${m.durations.joinToString(", ")}", color = TextDim, fontSize = 12.sp)
                 }
                 if (m.uncensored) {
                     Text(

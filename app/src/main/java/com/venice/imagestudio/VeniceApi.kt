@@ -12,7 +12,14 @@ import java.net.URL
 class VeniceException(message: String) : IOException(message)
 
 /** maxImages = how many photos an edit model can take at once (1 for create models). */
-data class ModelInfo(val id: String, val name: String, val uncensored: Boolean, val maxImages: Int = 1)
+data class ModelInfo(
+    val id: String,
+    val name: String,
+    val uncensored: Boolean,
+    val maxImages: Int = 1,
+    /** Video only: allowed lengths such as "5s", "10s". */
+    val durations: List<String> = emptyList(),
+)
 
 /** Minimal client for the Venice image API. Uses only the Android SDK (no extra libraries). */
 object VeniceApi {
@@ -42,9 +49,13 @@ object VeniceApi {
     val FALLBACK_GENERATE = listOf("lustify-v8", "lustify-v7", "lustify-sdxl", "chroma", "venice-sd35", "qwen-image-2")
     val FALLBACK_EDIT = listOf("qwen-edit-uncensored", "firered-image-edit", "qwen-image-2-edit", "nano-banana-pro-edit")
 
+    // Wan 2.7 "enhanced" video models are Venice's uncensored video models.
+    val FALLBACK_TEXT_VIDEO = listOf("wan-2-7-enhanced-text-to-video", "wan-2.5-preview-text-to-video")
+    val FALLBACK_IMAGE_VIDEO = listOf("wan-2-7-enhanced-image-to-video", "wan-2.5-preview-image-to-video")
+
     fun isUncensoredId(id: String): Boolean {
         val l = id.lowercase()
-        return "uncensored" in l || "lustify" in l || "nsfw" in l
+        return "uncensored" in l || "lustify" in l || "nsfw" in l || ("video" in l && "enhanced" in l)
     }
 
     fun fallback(ids: List<String>, maxImages: Int = 1) = ids.map { ModelInfo(it, it, isUncensoredId(it), maxImages) }
@@ -75,7 +86,10 @@ object VeniceApi {
                 type == "inpaint" -> 3
                 else -> 1
             }
-            ModelInfo(id, name, uncensored, maxImages)
+            val durArr = c?.optJSONArray("durations")
+            val durations = if (durArr == null) emptyList()
+            else (0 until durArr.length()).map { durArr.optString(it) }.filter { it.isNotBlank() }
+            ModelInfo(id, name, uncensored, maxImages, durations)
         }
         models.sortedWith(compareBy<ModelInfo>({ !it.uncensored }, { it.id }))
     }
@@ -158,6 +172,46 @@ object VeniceApi {
         decodeImageResponse(bytes)
     }
 
+    // ---------- Video ----------
+
+    data class VideoJob(val queueId: String, val downloadUrl: String?)
+
+    /** Starts a video. imageJpeg = first photo for image-to-video, or null for text-to-video. */
+    suspend fun queueVideo(model: String, prompt: String, duration: String, imageJpeg: ByteArray?): VideoJob =
+        withContext(Dispatchers.IO) {
+            val body = JSONObject()
+                .put("model", model)
+                .put("prompt", prompt)
+                .put("duration", duration)
+            if (imageJpeg != null) {
+                body.put("image_url", "data:image/jpeg;base64," + Base64.encodeToString(imageJpeg, Base64.NO_WRAP))
+            }
+            val (code, bytes) = request("POST", "$BASE/video/queue", body)
+            if (code !in 200..299) throw VeniceException(errorText(code, bytes))
+            val j = JSONObject(String(bytes))
+            VideoJob(j.getString("queue_id"), j.optString("download_url").ifBlank { null })
+        }
+
+    /** One status check. Returns video bytes when done, or null while it's still being made. */
+    suspend fun pollVideo(job: VideoJob, onProgress: (elapsedMs: Long, expectedMs: Long) -> Unit): ByteArray? =
+        withContext(Dispatchers.IO) {
+            val body = JSONObject().put("queue_id", job.queueId).put("delete_media_on_completion", job.downloadUrl == null)
+            val (code, type, bytes) = requestTyped("POST", "$BASE/video/retrieve", body)
+            if (code !in 200..299) throw VeniceException(errorText(code, bytes))
+            if (type.startsWith("video/")) return@withContext bytes
+            val j = try { JSONObject(String(bytes)) } catch (e: Exception) { throw VeniceException("Unexpected reply from Venice") }
+            val status = j.optString("status")
+            if (status.equals("COMPLETED", ignoreCase = true)) {
+                val url = job.downloadUrl ?: j.optString("download_url").ifBlank { null }
+                    ?: throw VeniceException("Video finished but no download link was given")
+                val (c2, _, video) = requestTyped("GET", url, null, key = "")
+                if (c2 !in 200..299) throw VeniceException("Video download failed: HTTP $c2")
+                return@withContext video
+            }
+            onProgress(j.optLong("execution_duration"), j.optLong("average_execution_time"))
+            null
+        }
+
     /** The API returns raw image bytes, but fall back to JSON {images:[base64]} just in case. */
     private fun decodeImageResponse(bytes: ByteArray): ByteArray {
         if (bytes.isNotEmpty() && bytes[0] == '{'.code.toByte()) {
@@ -189,6 +243,12 @@ object VeniceApi {
     }
 
     private fun request(method: String, url: String, json: JSONObject?, key: String = apiKey): Pair<Int, ByteArray> {
+        val (code, _, bytes) = requestTyped(method, url, json, key)
+        return code to bytes
+    }
+
+    /** Like request, but also returns the response content type. */
+    private fun requestTyped(method: String, url: String, json: JSONObject?, key: String = apiKey): Triple<Int, String, ByteArray> {
         val conn = URL(url).openConnection() as HttpURLConnection
         try {
             conn.requestMethod = method
@@ -205,7 +265,7 @@ object VeniceApi {
             val code = conn.responseCode
             val stream = if (code in 200..299) conn.inputStream else conn.errorStream
             val bytes = stream?.use { it.readBytes() } ?: ByteArray(0)
-            return code to bytes
+            return Triple(code, conn.contentType ?: "", bytes)
         } finally {
             conn.disconnect()
         }

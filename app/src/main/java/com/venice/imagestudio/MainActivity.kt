@@ -84,6 +84,11 @@ fun StudioScreen() {
     var resultBytes by remember { mutableStateOf<ByteArray?>(null) }
     var resultBitmap by remember { mutableStateOf<Bitmap?>(null) }
     var showBefore by remember { mutableStateOf(false) }
+    // Video result
+    var resultVideo by remember { mutableStateOf<java.io.File?>(null) }
+    var resultVideoBytes by remember { mutableStateOf<ByteArray?>(null) }
+    var videoMode by rememberSaveable { mutableStateOf(false) }
+    var progressText by remember { mutableStateOf("") }
 
     var prompt by rememberSaveable { mutableStateOf("") }
     var busy by remember { mutableStateOf(false) }
@@ -97,6 +102,11 @@ fun StudioScreen() {
     var generateModel by remember { mutableStateOf(prefs.createModel) }
     var editModel by remember { mutableStateOf(prefs.editModel) }
     var reloadTick by remember { mutableIntStateOf(0) }
+    var textVideoModels by remember { mutableStateOf(VeniceApi.fallback(VeniceApi.FALLBACK_TEXT_VIDEO)) }
+    var imageVideoModels by remember { mutableStateOf(VeniceApi.fallback(VeniceApi.FALLBACK_IMAGE_VIDEO)) }
+    var textVideoModel by remember { mutableStateOf(prefs.textVideoModel) }
+    var imageVideoModel by remember { mutableStateOf(prefs.imageVideoModel) }
+    var videoDuration by rememberSaveable { mutableStateOf("") }
 
     val editMode = inputs.isNotEmpty()
     val maxPhotos = (editModels.firstOrNull { it.id == editModel }?.maxImages ?: 1).coerceIn(1, 10)
@@ -109,6 +119,14 @@ fun StudioScreen() {
         runCatching { VeniceApi.listModels("inpaint") }
             .onSuccess { if (it.isNotEmpty()) editModels = it }
             .onFailure { modelsError = it.message }
+        runCatching { VeniceApi.listModels("video") }
+            .onSuccess { all ->
+                val t = all.filter { "text-to-video" in it.id }
+                val i = all.filter { "image-to-video" in it.id }
+                if (t.isNotEmpty()) textVideoModels = t
+                if (i.isNotEmpty()) imageVideoModels = i
+            }
+            .onFailure { modelsError = it.message }
     }
 
     if (showSettings) {
@@ -116,11 +134,15 @@ fun StudioScreen() {
             prefs = prefs,
             createModels = generateModels,
             editModels = editModels,
+            textVideoModels = textVideoModels,
+            imageVideoModels = imageVideoModels,
             modelsError = modelsError,
             onReloadModels = { reloadTick++ },
             onClose = {
                 generateModel = prefs.createModel
                 editModel = prefs.editModel
+                textVideoModel = prefs.textVideoModel
+                imageVideoModel = prefs.imageVideoModel
                 showSettings = false
             },
         )
@@ -138,7 +160,10 @@ fun StudioScreen() {
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.PickMultipleVisualMedia(10)) { uris: List<Uri> ->
         if (uris.isNotEmpty()) {
             try {
-                if (resultBitmap != null) { resultBytes = null; resultBitmap = null; showBefore = false }
+                if (resultBitmap != null || resultVideo != null) {
+                    resultBytes = null; resultBitmap = null; showBefore = false
+                    resultVideo = null; resultVideoBytes = null
+                }
                 val room = (10 - inputs.size).coerceAtLeast(0)
                 uris.take(room).forEach { uri ->
                     val bytes = ImageUtils.loadForUpload(context, uri)
@@ -156,10 +181,21 @@ fun StudioScreen() {
     fun clearAll() {
         inputs.clear()
         resultBytes = null; resultBitmap = null
+        resultVideo = null; resultVideoBytes = null
         showBefore = false; error = null
     }
 
     fun doSave() {
+        resultVideoBytes?.let { video ->
+            try {
+                val name = ImageUtils.saveVideoToGallery(context, video)
+                Toast.makeText(context, "Saved to your phone: Movies/VeniceStudio ($name)", Toast.LENGTH_LONG).show()
+                clearAll()
+            } catch (e: Exception) {
+                Toast.makeText(context, "Save failed: ${e.message}", Toast.LENGTH_LONG).show()
+            }
+            return
+        }
         val bytes = resultBytes ?: return
         try {
             val name = ImageUtils.saveToGallery(context, bytes)
@@ -185,6 +221,37 @@ fun StudioScreen() {
         busy = true
         error = null
         scope.launch {
+            if (videoMode) {
+                try {
+                    val photo = inputs.firstOrNull()?.bytes
+                    val model = if (photo != null) imageVideoModel else textVideoModel
+                    val list = if (photo != null) imageVideoModels else textVideoModels
+                    val durations = list.firstOrNull { it.id == model }?.durations.orEmpty()
+                    val duration = videoDuration.takeIf { it in durations } ?: durations.firstOrNull() ?: "5s"
+                    progressText = "Sending to Venice…"
+                    val job = VeniceApi.queueVideo(model, prompt.trim(), duration, photo)
+                    val started = System.currentTimeMillis()
+                    var video: ByteArray? = null
+                    while (video == null) {
+                        if (System.currentTimeMillis() - started > 30 * 60_000L) throw VeniceException("Video took over 30 minutes, gave up")
+                        kotlinx.coroutines.delay(5_000)
+                        video = VeniceApi.pollVideo(job) { elapsed, expected ->
+                            val e = (if (elapsed > 0) elapsed else System.currentTimeMillis() - started) / 1000
+                            progressText = if (expected > 0) "Making video… ${e}s of about ${expected / 1000}s"
+                            else "Making video… ${e}s"
+                        }
+                    }
+                    resultVideoBytes = video
+                    resultVideo = ImageUtils.videoToCache(context, video)
+                    resultBytes = null; resultBitmap = null
+                } catch (e: Exception) {
+                    error = e.message ?: e.toString()
+                } finally {
+                    busy = false
+                    progressText = ""
+                }
+                return@launch
+            }
             try {
                 val photos = inputs.map { it.bytes }
                 if (photos.size > maxPhotos) throw VeniceException(
@@ -220,7 +287,7 @@ fun StudioScreen() {
             if (inputBitmap != null && resultBitmap != null) {
                 SegmentToggle(showBefore) { showBefore = it }
             }
-            if ((inputBitmap != null || resultBitmap != null) && !busy) {
+            if ((inputBitmap != null || resultBitmap != null || resultVideo != null) && !busy) {
                 TextButton(onClick = { clearAll() }) { Text("Clear", color = Accent) }
             }
             IconButton(onClick = { showSettings = true }) {
@@ -250,10 +317,13 @@ fun StudioScreen() {
                     BorderStroke(if (shown == null) 2.dp else 1.dp, if (shown == null) Color(0xFF3A3E46) else Line),
                     RoundedCornerShape(22.dp)
                 )
-                .clickable(enabled = !busy && shown == null) { pickPhoto() },
+                .clickable(enabled = !busy && shown == null && resultVideo == null) { pickPhoto() },
             contentAlignment = Alignment.Center
         ) {
-            if (shown != null) {
+            val video = resultVideo
+            if (video != null && !busy) {
+                VideoPlayer(video)
+            } else if (shown != null) {
                 Image(
                     bitmap = shown.asImageBitmap(),
                     contentDescription = if (shown === resultBitmap) "Generated image" else "Your photo",
@@ -263,22 +333,27 @@ fun StudioScreen() {
             } else {
                 Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Icon(Icons.Default.Add, contentDescription = null, tint = Accent, modifier = Modifier.size(44.dp))
-                    Text("Tap to add photos to edit", color = TextMain, fontSize = 17.sp, fontWeight = FontWeight.SemiBold)
-                    Text("or skip it and just describe a new image", color = TextDim, fontSize = 14.sp)
+                    Text(if (videoMode) "Tap to add a photo to animate" else "Tap to add photos to edit",
+                        color = TextMain, fontSize = 17.sp, fontWeight = FontWeight.SemiBold)
+                    Text(if (videoMode) "or skip it and just describe the video" else "or skip it and just describe a new image",
+                        color = TextDim, fontSize = 14.sp)
                 }
             }
             if (busy) {
                 Box(Modifier.matchParentSize().background(Color(0x99000000)), contentAlignment = Alignment.Center) {
                     Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(10.dp)) {
                         CircularProgressIndicator(color = Accent)
-                        Text(if (editMode) "Editing…" else "Creating…", color = TextMain)
+                        Text(
+                            if (videoMode) progressText.ifBlank { "Making video…" } else if (editMode) "Editing…" else "Creating…",
+                            color = TextMain
+                        )
                     }
                 }
             }
         }
 
         // Photo strip: photo 1 is edited, the others add details
-        if (inputs.isNotEmpty() && resultBitmap == null) {
+        if (inputs.isNotEmpty() && resultBitmap == null && resultVideo == null) {
             Row(
                 Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
@@ -312,14 +387,15 @@ fun StudioScreen() {
                 }
             }
             Text(
-                if (maxPhotos > 1) "Photo 1 is the one edited. Others add details (this model takes up to $maxPhotos)."
+                if (videoMode) "Video mode: photo 1 is animated; other photos are not used."
+                else if (maxPhotos > 1) "Photo 1 is the one edited. Others add details (this model takes up to $maxPhotos)."
                 else "This edit model uses 1 photo. Pick a model that takes more in Settings to use several.",
                 color = TextDim, fontSize = 12.sp
             )
         }
 
         // Result actions
-        if (resultBytes != null && !busy) {
+        if ((resultBytes != null || resultVideoBytes != null) && !busy) {
             Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
                 Button(
                     onClick = { save() },
@@ -327,23 +403,40 @@ fun StudioScreen() {
                     shape = RoundedCornerShape(14.dp),
                     colors = ButtonDefaults.buttonColors(containerColor = Accent, contentColor = OnAccent)
                 ) { Text("Download", fontWeight = FontWeight.Bold, fontSize = 16.sp) }
-                OutlinedIcon(Icons.Default.Share, "Share") { resultBytes?.let { ImageUtils.share(context, it) } }
-                OutlinedIcon(Icons.Default.Edit, "Edit this result further") {
-                    resultBytes?.let { bytes ->
-                        val bmp = ImageUtils.decode(bytes)
-                        if (bmp != null) setInput(ImageUtils.toJpeg(bmp))
+                OutlinedIcon(Icons.Default.Share, "Share") {
+                    val v = resultVideo
+                    if (v != null) ImageUtils.shareVideo(context, v) else resultBytes?.let { ImageUtils.share(context, it) }
+                }
+                if (resultVideo == null) {
+                    OutlinedIcon(Icons.Default.Edit, "Edit this result further") {
+                        resultBytes?.let { bytes ->
+                            val bmp = ImageUtils.decode(bytes)
+                            if (bmp != null) setInput(ImageUtils.toJpeg(bmp))
+                        }
                     }
                 }
             }
         }
 
+        ModeToggle(videoMode) { videoMode = it; error = null }
+
         Text(
-            if (editMode) "What should change in the photo?" else "Describe the image to create",
+            when {
+                videoMode && editMode -> "Describe how photo 1 should move"
+                videoMode -> "Describe the video to create"
+                editMode -> "What should change in the photo?"
+                else -> "Describe the image to create"
+            },
             color = TextMain, fontWeight = FontWeight.SemiBold, fontSize = 15.sp
         )
         OutlinedTextField(
             value = prompt,
-            onValueChange = { prompt = it },
+            onValueChange = { new ->
+                // Mentioning a video switches to Video automatically.
+                val wants = Regex("\\b(video|videos|animate|animated|animation|clip)\\b", RegexOption.IGNORE_CASE)
+                if (!videoMode && wants.containsMatchIn(new) && !wants.containsMatchIn(prompt)) videoMode = true
+                prompt = new
+            },
             modifier = Modifier.fillMaxWidth().heightIn(min = 110.dp),
             placeholder = {
                 Text(
@@ -356,16 +449,47 @@ fun StudioScreen() {
             colors = fieldColors()
         )
 
-        val currentModel = if (editMode) editModel else generateModel
+        val currentModel = when {
+            videoMode && editMode -> imageVideoModel
+            videoMode -> textVideoModel
+            editMode -> editModel
+            else -> generateModel
+        }
         OutlinedButton(
             onClick = { showSettings = true },
             shape = RoundedCornerShape(20.dp),
             border = BorderStroke(1.dp, Line),
             modifier = Modifier.heightIn(min = 44.dp)
         ) {
-            Text(if (editMode) "Edit model: " else "Create model: ", color = TextDim, fontSize = 14.sp)
+            Text(
+                when {
+                    videoMode && editMode -> "Photo-to-video model: "
+                    videoMode -> "Video model: "
+                    editMode -> "Edit model: "
+                    else -> "Create model: "
+                }, color = TextDim, fontSize = 14.sp
+            )
             Text(currentModel, color = TextMain, fontSize = 14.sp)
             Icon(Icons.Default.ArrowDropDown, contentDescription = null, tint = TextMain)
+        }
+
+        if (videoMode) {
+            val vList = if (editMode) imageVideoModels else textVideoModels
+            val durations = vList.firstOrNull { it.id == currentModel }?.durations.orEmpty().ifEmpty { listOf("5s", "10s") }
+            val selectedDuration = videoDuration.takeIf { it in durations } ?: durations.first()
+            Text("Length", color = TextDim, fontSize = 13.sp)
+            Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                durations.forEach { d ->
+                    val sel = d == selectedDuration
+                    OutlinedButton(
+                        onClick = { videoDuration = d },
+                        shape = RoundedCornerShape(18.dp),
+                        border = BorderStroke(1.dp, if (sel) Accent else Line),
+                        colors = ButtonDefaults.outlinedButtonColors(containerColor = if (sel) Color(0xFF2A2116) else Color.Transparent),
+                        modifier = Modifier.heightIn(min = 44.dp)
+                    ) { Text(d, color = if (sel) Accent else TextMain) }
+                }
+            }
         }
 
         error?.let { Text(it, color = ErrorRed, fontSize = 14.sp) }
@@ -380,7 +504,14 @@ fun StudioScreen() {
                 disabledContainerColor = Color(0xFF3A3E46), disabledContentColor = TextDim
             )
         ) {
-            Text(if (editMode) "Edit photo" else "Create image", fontSize = 17.sp, fontWeight = FontWeight.Bold)
+            Text(
+                when {
+                    videoMode && editMode -> "Animate photo"
+                    videoMode -> "Create video"
+                    editMode -> "Edit photo"
+                    else -> "Create image"
+                }, fontSize = 17.sp, fontWeight = FontWeight.Bold
+            )
         }
         Spacer(Modifier.height(8.dp))
     }
@@ -417,3 +548,45 @@ private fun SegmentToggle(showBefore: Boolean, onChange: (Boolean) -> Unit) {
 
 /** A photo picked for editing. */
 class Photo(val bytes: ByteArray, val bitmap: Bitmap?)
+
+@Composable
+private fun ModeToggle(video: Boolean, onChange: (Boolean) -> Unit) {
+    Row(
+        Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).border(1.dp, Line, RoundedCornerShape(14.dp))
+    ) {
+        listOf("Image" to false, "Video" to true).forEach { (label, value) ->
+            val selected = video == value
+            Box(
+                Modifier
+                    .weight(1f)
+                    .background(if (selected) Accent else Color.Transparent)
+                    .clickable { onChange(value) }
+                    .padding(vertical = 12.dp),
+                contentAlignment = Alignment.Center
+            ) {
+                Text(label, color = if (selected) OnAccent else TextMain, fontWeight = FontWeight.SemiBold, fontSize = 15.sp)
+            }
+        }
+    }
+}
+
+/** Plays the made video on a loop. */
+@Composable
+private fun VideoPlayer(file: java.io.File) {
+    androidx.compose.ui.viewinterop.AndroidView(
+        factory = { ctx ->
+            android.widget.VideoView(ctx).apply {
+                setMediaController(android.widget.MediaController(ctx).also { it.setAnchorView(this) })
+                setOnPreparedListener { mp -> mp.isLooping = true; start() }
+                setVideoPath(file.absolutePath)
+            }
+        },
+        update = { view ->
+            if (view.tag != file.absolutePath + file.lastModified()) {
+                view.tag = file.absolutePath + file.lastModified()
+                view.setVideoPath(file.absolutePath)
+            }
+        },
+        modifier = Modifier.fillMaxWidth().aspectRatio(9f / 16f, matchHeightConstraintsFirst = false)
+    )
+}
