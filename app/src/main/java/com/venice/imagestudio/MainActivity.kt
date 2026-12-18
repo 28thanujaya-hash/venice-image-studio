@@ -176,6 +176,27 @@ fun StudioScreen() {
             }
         }
     }
+    // Voice typing: Android's speech recogniser fills the description (adds to what's there).
+    val speech = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { res ->
+        val text = res.data?.getStringArrayListExtra(android.speech.RecognizerIntent.EXTRA_RESULTS)?.firstOrNull()
+        if (!text.isNullOrBlank()) {
+            val wants = Regex("\\b(video|videos|animate|animated|animation|clip)\\b", RegexOption.IGNORE_CASE)
+            if (!videoMode && wants.containsMatchIn(text)) videoMode = true
+            prompt = if (prompt.isBlank()) text else prompt.trimEnd() + " " + text
+        }
+    }
+    fun speak() {
+        val intent = android.content.Intent(android.speech.RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
+            putExtra(android.speech.RecognizerIntent.EXTRA_LANGUAGE_MODEL, android.speech.RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
+            putExtra(android.speech.RecognizerIntent.EXTRA_PROMPT, "Say what you want")
+        }
+        try {
+            speech.launch(intent)
+        } catch (e: Exception) {
+            Toast.makeText(context, "No voice typing on this phone. Install Google app or Gboard voice.", Toast.LENGTH_LONG).show()
+        }
+    }
+
     fun pickPhoto() = picker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
 
     fun clearAll() {
@@ -438,6 +459,14 @@ fun StudioScreen() {
                 prompt = new
             },
             modifier = Modifier.fillMaxWidth().heightIn(min = 110.dp),
+            trailingIcon = {
+                IconButton(onClick = { speak() }, enabled = !busy) {
+                    Icon(
+                        androidx.compose.ui.res.painterResource(R.drawable.ic_mic),
+                        contentDescription = "Speak the description", tint = Accent
+                    )
+                }
+            },
             placeholder = {
                 Text(
                     if (editMode) "e.g. make it a rainy night with neon reflections"
