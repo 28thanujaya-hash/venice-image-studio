@@ -70,6 +70,30 @@ object VeniceApi {
         models.sortedWith(compareBy<ModelInfo>({ !it.uncensored }, { it.id }))
     }
 
+    /** Shows what key the app will send, without revealing it all. */
+    fun maskedKey(raw: String = keyOverride): String {
+        val k = cleanKey(raw).ifBlank { BuildConfig.VENICE_API_KEY }
+        if (k.isBlank()) return "(no key)"
+        return if (k.length <= 12) "${k.length} characters" else "${k.take(8)}…${k.takeLast(4)} (${k.length} characters)"
+    }
+
+    /** Calls an endpoint that needs a valid key and returns a readable report. */
+    suspend fun testKey(raw: String): String = withContext(Dispatchers.IO) {
+        val k = cleanKey(raw).ifBlank { BuildConfig.VENICE_API_KEY }
+        if (k.isBlank()) return@withContext "No key entered."
+        val (code, body) = request("GET", "$BASE/api_keys/rate_limits", null, k)
+        val text = String(body)
+        val head = "Sending key ${maskedKey(raw)}\nVenice answered HTTP $code"
+        if (code in 200..299) {
+            val data = try { JSONObject(text).optJSONObject("data") } catch (e: Exception) { null }
+            val bal = data?.optJSONObject("balances")?.toString() ?: ""
+            val tier = data?.optJSONObject("apiTier")?.optString("id") ?: ""
+            "$head: key works.\nTier: $tier\nBalances: $bal"
+        } else {
+            "$head\n${text.take(400)}"
+        }
+    }
+
     /** Creates a new image from a text description. Returns image bytes. */
     suspend fun generate(model: String, prompt: String): ByteArray = withContext(Dispatchers.IO) {
         val base = JSONObject()
@@ -128,7 +152,7 @@ object VeniceApi {
             String(body).take(300)
         }
         val hint = when (code) {
-            401 -> "Venice rejected the API key. Open Settings and paste a valid key (only the key itself). "
+            401 -> "Venice rejected the API key (sent ${maskedKey()}). Open Settings and tap Test key. "
             402 -> "Not enough Venice credits. "
             422 -> "Venice refused this request. "
             429 -> "Too many requests, wait a moment. "
@@ -138,13 +162,14 @@ object VeniceApi {
         return "$hint(HTTP $code) $msg".trim()
     }
 
-    private fun request(method: String, url: String, json: JSONObject?): Pair<Int, ByteArray> {
+    private fun request(method: String, url: String, json: JSONObject?, key: String = apiKey): Pair<Int, ByteArray> {
         val conn = URL(url).openConnection() as HttpURLConnection
         try {
             conn.requestMethod = method
             conn.connectTimeout = 30_000
             conn.readTimeout = 300_000
-            if (apiKey.isNotBlank()) conn.setRequestProperty("Authorization", "Bearer $apiKey")
+            if (key.isNotBlank()) conn.setRequestProperty("Authorization", "Bearer $key")
+            conn.setRequestProperty("User-Agent", "VeniceStudio-Android/${BuildConfig.VERSION_NAME}")
             conn.setRequestProperty("Accept", "*/*")
             if (json != null) {
                 conn.doOutput = true

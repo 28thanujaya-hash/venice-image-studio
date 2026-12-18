@@ -115,6 +115,7 @@ fun SettingsScreen(
                 border = BorderStroke(1.dp, Line), shape = RoundedCornerShape(12.dp), modifier = Modifier.heightIn(min = 44.dp)
             ) { Text("Clear", color = TextMain) }
         }
+        KeyTester(key)
 
         HorizontalDivider(color = Line)
 
@@ -229,4 +230,35 @@ private fun UpdateSection() {
         shape = RoundedCornerShape(14.dp),
         modifier = Modifier.heightIn(min = 48.dp)
     ) { Text(if (working) "Working…" else "Check for update", color = TextMain) }
+}
+
+@Composable
+private fun KeyTester(key: String) {
+    val scope = rememberCoroutineScope()
+    var result by remember { mutableStateOf<String?>(null) }
+    var working by remember { mutableStateOf(false) }
+    Button(
+        onClick = {
+            if (working) return@Button
+            working = true
+            result = "Testing…"
+            scope.launch {
+                result = try { VeniceApi.testKey(key) } catch (e: Exception) { "Test failed: ${e.message}" }
+                working = false
+            }
+        },
+        shape = RoundedCornerShape(12.dp),
+        colors = ButtonDefaults.buttonColors(containerColor = Accent, contentColor = OnAccent),
+        modifier = Modifier.heightIn(min = 44.dp)
+    ) { Text("Test key", fontWeight = FontWeight.Bold) }
+    result?.let {
+        SelectionContainerText(it)
+    }
+}
+
+@Composable
+private fun SelectionContainerText(text: String) {
+    androidx.compose.foundation.text.selection.SelectionContainer {
+        Text(text, color = TextDim, fontSize = 13.sp)
+    }
 }
