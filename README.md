@@ -19,8 +19,8 @@ Open **Releases → Latest build** and download `VeniceStudio.apk` on your phone
 
 ## API key
 
-The key is **not** in the code. It is added at build time from the repository secret `VENICE_API_KEY`
-(Settings → Secrets and variables → Actions → New repository secret).
-After adding or changing it, re-run the workflow (Actions → Build APK → Run workflow).
+The key is **not** in this repository, and the public APK has no key in it.
+The first time you open the app, Settings opens: paste your Venice API key there once. It is stored only on your phone.
 
-Anyone who gets the APK file can pull the key out of it, so don't share the APK, and keep the repository private.
+(Optional: a build can also include a key from the repository secret `VENICE_API_KEY`.
+Only do that if the repository and its releases are private, since anyone with the APK could pull the key out.)

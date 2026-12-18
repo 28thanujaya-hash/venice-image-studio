@@ -88,7 +88,7 @@ fun StudioScreen() {
     var error by remember { mutableStateOf<String?>(null) }
 
     val prefs = remember { Prefs(context).also { VeniceApi.keyOverride = it.apiKey } }
-    var showSettings by remember { mutableStateOf(false) }
+    var showSettings by remember { mutableStateOf(!VeniceApi.hasKey) }
     var generateModels by remember { mutableStateOf(VeniceApi.fallback(VeniceApi.FALLBACK_GENERATE)) }
     var editModels by remember { mutableStateOf(VeniceApi.fallback(VeniceApi.FALLBACK_EDIT)) }
     var modelsError by remember { mutableStateOf<String?>(null) }
