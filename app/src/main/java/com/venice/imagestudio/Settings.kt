@@ -182,6 +182,7 @@ private fun ModelList(
                 Column(Modifier.weight(1f)) {
                     Text(m.name, color = TextMain, fontSize = 15.sp)
                     if (m.name != m.id) Text(m.id, color = TextDim, fontSize = 12.sp)
+                    if (m.maxImages > 1) Text("Up to ${m.maxImages} photos", color = Accent, fontSize = 12.sp)
                 }
                 if (m.uncensored) {
                     Text(

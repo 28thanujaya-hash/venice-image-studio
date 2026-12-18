@@ -17,6 +17,7 @@ import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -76,8 +77,9 @@ fun StudioScreen() {
     val scope = rememberCoroutineScope()
 
     // Input photo (null = create from description only)
-    var inputBytes by remember { mutableStateOf<ByteArray?>(null) }
-    var inputBitmap by remember { mutableStateOf<Bitmap?>(null) }
+    // Photos to edit: the first is the one changed, the rest give extra details.
+    val inputs = remember { mutableStateListOf<Photo>() }
+    val inputBitmap: Bitmap? = inputs.firstOrNull()?.bitmap
     // Result
     var resultBytes by remember { mutableStateOf<ByteArray?>(null) }
     var resultBitmap by remember { mutableStateOf<Bitmap?>(null) }
@@ -90,13 +92,14 @@ fun StudioScreen() {
     val prefs = remember { Prefs(context).also { VeniceApi.keyOverride = it.apiKey } }
     var showSettings by remember { mutableStateOf(!VeniceApi.hasKey) }
     var generateModels by remember { mutableStateOf(VeniceApi.fallback(VeniceApi.FALLBACK_GENERATE)) }
-    var editModels by remember { mutableStateOf(VeniceApi.fallback(VeniceApi.FALLBACK_EDIT)) }
+    var editModels by remember { mutableStateOf(VeniceApi.fallback(VeniceApi.FALLBACK_EDIT, 3)) }
     var modelsError by remember { mutableStateOf<String?>(null) }
     var generateModel by remember { mutableStateOf(prefs.createModel) }
     var editModel by remember { mutableStateOf(prefs.editModel) }
     var reloadTick by remember { mutableIntStateOf(0) }
 
-    val editMode = inputBytes != null
+    val editMode = inputs.isNotEmpty()
+    val maxPhotos = (editModels.firstOrNull { it.id == editModel }?.maxImages ?: 1).coerceIn(1, 10)
 
     LaunchedEffect(reloadTick) {
         modelsError = null
@@ -125,18 +128,24 @@ fun StudioScreen() {
     }
 
     fun setInput(bytes: ByteArray) {
-        inputBytes = bytes
-        inputBitmap = ImageUtils.decode(bytes)
+        inputs.clear()
+        inputs.add(Photo(bytes, ImageUtils.decode(bytes)))
         resultBytes = null
         resultBitmap = null
         showBefore = false
     }
 
-    val picker = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri: Uri? ->
-        if (uri != null) {
+    val picker = rememberLauncherForActivityResult(ActivityResultContracts.PickMultipleVisualMedia(10)) { uris: List<Uri> ->
+        if (uris.isNotEmpty()) {
             try {
-                setInput(ImageUtils.loadForUpload(context, uri))
-                error = null
+                if (resultBitmap != null) { resultBytes = null; resultBitmap = null; showBefore = false }
+                val room = (10 - inputs.size).coerceAtLeast(0)
+                uris.take(room).forEach { uri ->
+                    val bytes = ImageUtils.loadForUpload(context, uri)
+                    inputs.add(Photo(bytes, ImageUtils.decode(bytes)))
+                }
+                error = if (inputs.size > maxPhotos)
+                    "The edit model $editModel takes up to $maxPhotos photo(s). Remove some, or pick another model in Settings." else null
             } catch (e: Exception) {
                 error = "Could not open that photo: ${e.message}"
             }
@@ -145,7 +154,7 @@ fun StudioScreen() {
     fun pickPhoto() = picker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
 
     fun clearAll() {
-        inputBytes = null; inputBitmap = null
+        inputs.clear()
         resultBytes = null; resultBitmap = null
         showBefore = false; error = null
     }
@@ -177,9 +186,14 @@ fun StudioScreen() {
         error = null
         scope.launch {
             try {
-                val bytes = inputBytes
-                val out = if (bytes != null) VeniceApi.edit(editModel, prompt.trim(), bytes)
-                else VeniceApi.generate(generateModel, prompt.trim())
+                val photos = inputs.map { it.bytes }
+                if (photos.size > maxPhotos) throw VeniceException(
+                    "The edit model $editModel takes up to $maxPhotos photo(s). Remove some, or pick another model in Settings.")
+                val out = when {
+                    photos.isEmpty() -> VeniceApi.generate(generateModel, prompt.trim())
+                    photos.size == 1 -> VeniceApi.edit(editModel, prompt.trim(), photos[0])
+                    else -> VeniceApi.multiEdit(editModel, prompt.trim(), photos)
+                }
                 val bmp = ImageUtils.decode(out) ?: throw VeniceException("Got a file that isn't an image")
                 resultBytes = out
                 resultBitmap = bmp
@@ -246,19 +260,10 @@ fun StudioScreen() {
                     contentScale = ContentScale.FillWidth,
                     modifier = Modifier.fillMaxWidth()
                 )
-                if (inputBitmap != null && !busy) {
-                    IconButton(
-                        onClick = {
-                            inputBytes = null; inputBitmap = null; showBefore = false
-                        },
-                        modifier = Modifier.align(Alignment.TopEnd).padding(6.dp)
-                            .clip(RoundedCornerShape(50)).background(Color(0xAA000000))
-                    ) { Icon(Icons.Default.Close, contentDescription = "Remove photo", tint = TextMain) }
-                }
             } else {
                 Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Icon(Icons.Default.Add, contentDescription = null, tint = Accent, modifier = Modifier.size(44.dp))
-                    Text("Tap to add a photo to edit", color = TextMain, fontSize = 17.sp, fontWeight = FontWeight.SemiBold)
+                    Text("Tap to add photos to edit", color = TextMain, fontSize = 17.sp, fontWeight = FontWeight.SemiBold)
                     Text("or skip it and just describe a new image", color = TextDim, fontSize = 14.sp)
                 }
             }
@@ -270,6 +275,47 @@ fun StudioScreen() {
                     }
                 }
             }
+        }
+
+        // Photo strip: photo 1 is edited, the others add details
+        if (inputs.isNotEmpty() && resultBitmap == null) {
+            Row(
+                Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                inputs.forEachIndexed { i, photo ->
+                    Box(Modifier.size(72.dp).clip(RoundedCornerShape(12.dp)).background(Field)
+                        .border(1.dp, if (i == 0) Accent else Line, RoundedCornerShape(12.dp))) {
+                        photo.bitmap?.let {
+                            Image(it.asImageBitmap(), contentDescription = "Photo ${i + 1}",
+                                contentScale = ContentScale.Crop, modifier = Modifier.matchParentSize())
+                        }
+                        if (!busy) {
+                            Box(
+                                Modifier.align(Alignment.TopEnd).padding(2.dp).size(24.dp)
+                                    .clip(RoundedCornerShape(50)).background(Color(0xCC000000))
+                                    .clickable { inputs.removeAt(i); error = null },
+                                contentAlignment = Alignment.Center
+                            ) { Icon(Icons.Default.Close, contentDescription = "Remove photo ${i + 1}", tint = TextMain, modifier = Modifier.size(16.dp)) }
+                        }
+                        Text("${i + 1}", color = TextMain, fontSize = 11.sp,
+                            modifier = Modifier.align(Alignment.BottomStart).padding(4.dp)
+                                .background(Color(0xCC000000), RoundedCornerShape(6.dp)).padding(horizontal = 5.dp))
+                    }
+                }
+                if (!busy && inputs.size < 10) {
+                    Box(
+                        Modifier.size(72.dp).clip(RoundedCornerShape(12.dp)).background(Field)
+                            .border(1.dp, Line, RoundedCornerShape(12.dp)).clickable { pickPhoto() },
+                        contentAlignment = Alignment.Center
+                    ) { Icon(Icons.Default.Add, contentDescription = "Add more photos", tint = Accent) }
+                }
+            }
+            Text(
+                if (maxPhotos > 1) "Photo 1 is the one edited. Others add details (this model takes up to $maxPhotos)."
+                else "This edit model uses 1 photo. Pick a model that takes more in Settings to use several.",
+                color = TextDim, fontSize = 12.sp
+            )
         }
 
         // Result actions
@@ -368,3 +414,6 @@ private fun SegmentToggle(showBefore: Boolean, onChange: (Boolean) -> Unit) {
     }
 }
 
+
+/** A photo picked for editing. */
+class Photo(val bytes: ByteArray, val bitmap: Bitmap?)

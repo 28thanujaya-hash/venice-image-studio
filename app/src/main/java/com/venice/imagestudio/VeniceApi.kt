@@ -11,7 +11,8 @@ import java.net.URL
 
 class VeniceException(message: String) : IOException(message)
 
-data class ModelInfo(val id: String, val name: String, val uncensored: Boolean)
+/** maxImages = how many photos an edit model can take at once (1 for create models). */
+data class ModelInfo(val id: String, val name: String, val uncensored: Boolean, val maxImages: Int = 1)
 
 /** Minimal client for the Venice image API. Uses only the Android SDK (no extra libraries). */
 object VeniceApi {
@@ -46,7 +47,7 @@ object VeniceApi {
         return "uncensored" in l || "lustify" in l || "nsfw" in l
     }
 
-    fun fallback(ids: List<String>) = ids.map { ModelInfo(it, it, isUncensoredId(it)) }
+    fun fallback(ids: List<String>, maxImages: Int = 1) = ids.map { ModelInfo(it, it, isUncensoredId(it), maxImages) }
 
     /**
      * Loads models for a type ("image" = create, "inpaint" = edit).
@@ -65,7 +66,16 @@ object VeniceApi {
             val traits = spec?.optJSONArray("traits")
             val traitText = if (traits == null) "" else (0 until traits.length()).joinToString(" ") { traits.optString(it) }
             val uncensored = isUncensoredId(id) || "uncensored" in name.lowercase() || "uncensored" in traitText.lowercase()
-            ModelInfo(id, name, uncensored)
+            // Venice: constraints.maxInputImages; if missing, 3 (or 1 when combineImages is false).
+            val c = spec?.optJSONObject("constraints")
+            val maxImages = when {
+                c == null -> 1
+                c.has("maxInputImages") -> c.optInt("maxInputImages", 1).coerceAtLeast(1)
+                c.has("combineImages") && !c.optBoolean("combineImages", true) -> 1
+                type == "inpaint" -> 3
+                else -> 1
+            }
+            ModelInfo(id, name, uncensored, maxImages)
         }
         models.sortedWith(compareBy<ModelInfo>({ !it.uncensored }, { it.id }))
     }
@@ -133,6 +143,21 @@ object VeniceApi {
         decodeImageResponse(bytes)
     }
 
+    /** Edits using several photos: the first is the one changed, the others give extra details. */
+    suspend fun multiEdit(model: String, prompt: String, images: List<ByteArray>): ByteArray = withContext(Dispatchers.IO) {
+        val arr = JSONArray()
+        images.forEach { arr.put(Base64.encodeToString(it, Base64.NO_WRAP)) }
+        val body = JSONObject()
+            .put("modelId", model)
+            .put("prompt", prompt)
+            .put("images", arr)
+            .put("safe_mode", false)
+            .put("output_format", "png")
+        val (code, bytes) = request("POST", "$BASE/image/multi-edit", body)
+        if (code !in 200..299) throw VeniceException(errorText(code, bytes))
+        decodeImageResponse(bytes)
+    }
+
     /** The API returns raw image bytes, but fall back to JSON {images:[base64]} just in case. */
     private fun decodeImageResponse(bytes: ByteArray): ByteArray {
         if (bytes.isNotEmpty() && bytes[0] == '{'.code.toByte()) {
@@ -155,6 +180,7 @@ object VeniceApi {
             401 -> "Venice rejected the API key (sent ${maskedKey()}). Open Settings and tap Test key. "
             402 -> "Not enough Venice credits. "
             422 -> "Venice refused this request. "
+            413 -> "Photos too large in total, use fewer. "
             429 -> "Too many requests, wait a moment. "
             503 -> "Model is busy, try again or pick another model. "
             else -> ""
