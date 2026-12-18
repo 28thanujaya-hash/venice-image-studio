@@ -55,12 +55,16 @@ class Catalog(private val prefs: Prefs) {
 
     var loadError by mutableStateOf<String?>(null)
 
+    /** The task whose model was last picked in Settings, so the main screen can switch to it. */
+    var lastTask by mutableStateOf<Task?>(null)
+
     fun list(task: Task): List<ModelInfo> = models[task].orEmpty()
     fun info(task: Task, id: String): ModelInfo? = list(task).firstOrNull { it.id == id }
 
     fun selected(task: Task): String = selectedMap[task] ?: defaults.getValue(task).first()
     fun select(task: Task, id: String) {
         selectedMap[task] = id
+        lastTask = task
         prefs.put(task.prefKey, id)
         if (id !in favorites(task)) addFavorite(task, id)
     }

@@ -121,7 +121,16 @@ fun StudioScreen() {
             prefs = prefs,
             catalog = catalog,
             onReloadModels = { reloadTick++ },
-            onClose = { showSettings = false; scope.launch { catalog.refreshBalance() } },
+            onClose = {
+                showSettings = false
+                when (catalog.lastTask) {
+                    Task.T2V, Task.I2V -> videoMode = true
+                    Task.IMAGE, Task.EDIT -> videoMode = false
+                    null -> {}
+                }
+                catalog.lastTask = null
+                scope.launch { catalog.refreshBalance() }
+            },
         )
         return
     }
@@ -476,22 +485,50 @@ fun StudioScreen() {
             editMode -> editModel
             else -> generateModel
         }
-        OutlinedButton(
-            onClick = { showSettings = true },
-            shape = RoundedCornerShape(20.dp),
-            border = BorderStroke(1.dp, Line),
-            modifier = Modifier.heightIn(min = 44.dp)
-        ) {
-            Text(
-                when {
-                    videoMode && editMode -> "Photo-to-video model: "
-                    videoMode -> "Video model: "
-                    editMode -> "Edit model: "
-                    else -> "Create model: "
-                }, color = TextDim, fontSize = 14.sp
-            )
-            Text(currentModel, color = TextMain, fontSize = 14.sp)
-            Icon(Icons.Default.ArrowDropDown, contentDescription = null, tint = TextMain)
+        val currentTask = when {
+            videoMode && editMode -> Task.I2V
+            videoMode -> Task.T2V
+            editMode -> Task.EDIT
+            else -> Task.IMAGE
+        }
+        // Model picker right here: your short list for this task, plus a link to Settings for more.
+        var modelMenu by remember { mutableStateOf(false) }
+        Box {
+            OutlinedButton(
+                onClick = { modelMenu = true },
+                shape = RoundedCornerShape(20.dp),
+                border = BorderStroke(1.dp, Accent),
+                modifier = Modifier.heightIn(min = 44.dp)
+            ) {
+                Text(currentTask.label + ": ", color = TextDim, fontSize = 14.sp)
+                Text(catalog.info(currentTask, currentModel)?.name ?: currentModel, color = TextMain, fontSize = 14.sp)
+                Icon(Icons.Default.ArrowDropDown, contentDescription = "Change model", tint = Accent)
+            }
+            DropdownMenu(expanded = modelMenu, onDismissRequest = { modelMenu = false }) {
+                catalog.favorites(currentTask).forEach { id ->
+                    val m = catalog.info(currentTask, id)
+                    val price = catalog.prices[id]
+                    val tags = listOfNotNull(
+                        catalog.tier(currentTask, id),
+                        price?.let { priceText(it) },
+                        if (m?.uncensored == true || VeniceApi.isUncensoredId(id)) "uncensored" else null,
+                        when (m?.audio) { true -> if (currentTask == Task.T2V || currentTask == Task.I2V) "sound" else null; false -> "no sound"; null -> null },
+                    ).joinToString(" · ")
+                    DropdownMenuItem(
+                        text = {
+                            Column {
+                                Text((if (id == currentModel) "✓ " else "") + (m?.name ?: id),
+                                    fontWeight = if (id == currentModel) FontWeight.Bold else FontWeight.Normal)
+                                if (tags.isNotBlank()) Text(tags, fontSize = 12.sp, color = TextDim)
+                            }
+                        },
+                        onClick = { catalog.select(currentTask, id); modelMenu = false }
+                    )
+                }
+                HorizontalDivider()
+                DropdownMenuItem(text = { Text("More models in Settings…", color = Accent) },
+                    onClick = { modelMenu = false; showSettings = true })
+            }
         }
 
         if (videoMode) {
