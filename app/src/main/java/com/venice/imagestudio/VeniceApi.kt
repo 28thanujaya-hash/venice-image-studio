@@ -1,0 +1,151 @@
+package com.venice.imagestudio
+
+import android.util.Base64
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import org.json.JSONArray
+import org.json.JSONObject
+import java.io.IOException
+import java.net.HttpURLConnection
+import java.net.URL
+
+class VeniceException(message: String) : IOException(message)
+
+data class ModelInfo(val id: String, val name: String, val uncensored: Boolean)
+
+/** Minimal client for the Venice image API. Uses only the Android SDK (no extra libraries). */
+object VeniceApi {
+    private const val BASE = "https://api.venice.ai/api/v1"
+
+    /** Key typed in Settings. If empty, the key built in from the GitHub secret is used. */
+    @Volatile var keyOverride: String = ""
+
+    private val apiKey: String get() = keyOverride.trim().ifBlank { BuildConfig.VENICE_API_KEY }
+
+    val hasBuiltInKey: Boolean get() = BuildConfig.VENICE_API_KEY.isNotBlank()
+
+    val hasKey: Boolean get() = apiKey.isNotBlank()
+
+    /** Fallbacks used if the model list can't be loaded. First entry is the default. */
+    val FALLBACK_GENERATE = listOf("lustify-v8", "lustify-v7", "lustify-sdxl", "chroma", "venice-sd35", "qwen-image-2")
+    val FALLBACK_EDIT = listOf("qwen-edit-uncensored", "firered-image-edit", "qwen-image-2-edit", "nano-banana-pro-edit")
+
+    fun isUncensoredId(id: String): Boolean {
+        val l = id.lowercase()
+        return "uncensored" in l || "lustify" in l || "nsfw" in l
+    }
+
+    fun fallback(ids: List<String>) = ids.map { ModelInfo(it, it, isUncensoredId(it)) }
+
+    /**
+     * Loads models for a type ("image" = create, "inpaint" = edit).
+     * Uncensored models come first, then the rest alphabetically.
+     */
+    suspend fun listModels(type: String): List<ModelInfo> = withContext(Dispatchers.IO) {
+        val (code, body) = request("GET", "$BASE/models?type=$type", null)
+        if (code !in 200..299) throw VeniceException(errorText(code, body))
+        val data = JSONObject(String(body)).optJSONArray("data") ?: JSONArray()
+        val models = (0 until data.length()).mapNotNull { i ->
+            val o = data.optJSONObject(i) ?: return@mapNotNull null
+            val id = o.optString("id")
+            if (id.isBlank()) return@mapNotNull null
+            val spec = o.optJSONObject("model_spec")
+            val name = spec?.optString("name")?.ifBlank { id } ?: id
+            val traits = spec?.optJSONArray("traits")
+            val traitText = if (traits == null) "" else (0 until traits.length()).joinToString(" ") { traits.optString(it) }
+            val uncensored = isUncensoredId(id) || "uncensored" in name.lowercase() || "uncensored" in traitText.lowercase()
+            ModelInfo(id, name, uncensored)
+        }
+        models.sortedWith(compareBy<ModelInfo>({ !it.uncensored }, { it.id }))
+    }
+
+    /** Creates a new image from a text description. Returns image bytes. */
+    suspend fun generate(model: String, prompt: String): ByteArray = withContext(Dispatchers.IO) {
+        val base = JSONObject()
+            .put("model", model)
+            .put("prompt", prompt)
+            .put("safe_mode", false)
+            .put("format", "png")
+            .put("return_binary", true)
+
+        // Models size images differently: some take width/height, others aspect_ratio.
+        // Try each style in turn and keep the first one the model accepts.
+        val attempts = listOf(
+            JSONObject(base.toString()).put("width", 1024).put("height", 1024),
+            JSONObject(base.toString()).put("aspect_ratio", "1:1"),
+            JSONObject(base.toString()),
+        )
+        var lastError = "Unknown error"
+        for (body in attempts) {
+            val (code, bytes) = request("POST", "$BASE/image/generate", body)
+            if (code in 200..299) return@withContext decodeImageResponse(bytes)
+            lastError = errorText(code, bytes)
+            if (code != 400) break
+        }
+        throw VeniceException(lastError)
+    }
+
+    /** Edits an existing image according to the prompt. Returns image bytes. */
+    suspend fun edit(model: String, prompt: String, imageJpeg: ByteArray): ByteArray = withContext(Dispatchers.IO) {
+        val body = JSONObject()
+            .put("model", model)
+            .put("prompt", prompt)
+            .put("image", Base64.encodeToString(imageJpeg, Base64.NO_WRAP))
+            .put("safe_mode", false)
+            .put("output_format", "png")
+        val (code, bytes) = request("POST", "$BASE/image/edit", body)
+        if (code !in 200..299) throw VeniceException(errorText(code, bytes))
+        decodeImageResponse(bytes)
+    }
+
+    /** The API returns raw image bytes, but fall back to JSON {images:[base64]} just in case. */
+    private fun decodeImageResponse(bytes: ByteArray): ByteArray {
+        if (bytes.isNotEmpty() && bytes[0] == '{'.code.toByte()) {
+            val json = JSONObject(String(bytes))
+            val b64 = json.optJSONArray("images")?.optString(0)
+                ?: throw VeniceException("No image in response")
+            return Base64.decode(b64.substringAfter(","), Base64.DEFAULT)
+        }
+        return bytes
+    }
+
+    private fun errorText(code: Int, body: ByteArray): String {
+        val msg = try {
+            val j = JSONObject(String(body))
+            j.optString("error").ifBlank { j.optString("message") }.ifBlank { j.toString() }
+        } catch (e: Exception) {
+            String(body).take(300)
+        }
+        val hint = when (code) {
+            401 -> "API key rejected. "
+            402 -> "Not enough Venice credits. "
+            422 -> "Venice refused this request. "
+            429 -> "Too many requests, wait a moment. "
+            503 -> "Model is busy, try again or pick another model. "
+            else -> ""
+        }
+        return "$hint(HTTP $code) $msg".trim()
+    }
+
+    private fun request(method: String, url: String, json: JSONObject?): Pair<Int, ByteArray> {
+        val conn = URL(url).openConnection() as HttpURLConnection
+        try {
+            conn.requestMethod = method
+            conn.connectTimeout = 30_000
+            conn.readTimeout = 300_000
+            if (apiKey.isNotBlank()) conn.setRequestProperty("Authorization", "Bearer $apiKey")
+            conn.setRequestProperty("Accept", "*/*")
+            if (json != null) {
+                conn.doOutput = true
+                conn.setRequestProperty("Content-Type", "application/json")
+                conn.outputStream.use { it.write(json.toString().toByteArray()) }
+            }
+            val code = conn.responseCode
+            val stream = if (code in 200..299) conn.inputStream else conn.errorStream
+            val bytes = stream?.use { it.readBytes() } ?: ByteArray(0)
+            return code to bytes
+        } finally {
+            conn.disconnect()
+        }
+    }
+}

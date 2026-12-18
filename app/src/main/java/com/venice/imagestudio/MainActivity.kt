@@ -1,0 +1,361 @@
+package com.venice.imagestudio
+
+import android.Manifest
+import android.content.pm.PackageManager
+import android.graphics.Bitmap
+import android.net.Uri
+import android.os.Build
+import android.os.Bundle
+import android.widget.Toast
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.compose.setContent
+import androidx.activity.result.PickVisualMediaRequest
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.ArrowDropDown
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material.icons.filled.Share
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.core.content.ContextCompat
+import kotlinx.coroutines.launch
+
+internal val Bg = Color(0xFF0B0C0E)
+internal val Card = Color(0xFF15171A)
+internal val Field = Color(0xFF1B1E22)
+internal val Line = Color(0xFF2A2D33)
+internal val TextMain = Color(0xFFECEDEF)
+internal val TextDim = Color(0xFFA3A7AE)
+internal val Accent = Color(0xFFF2A541)
+internal val OnAccent = Color(0xFF1A1307)
+internal val ErrorRed = Color(0xFFFF8A80)
+
+class MainActivity : ComponentActivity() {
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        setContent {
+            MaterialTheme(
+                colorScheme = darkColorScheme(
+                    primary = Accent, onPrimary = OnAccent, background = Bg,
+                    surface = Card, onSurface = TextMain, onBackground = TextMain,
+                )
+            ) {
+                Surface(modifier = Modifier.fillMaxSize(), color = Bg) { StudioScreen() }
+            }
+        }
+    }
+}
+
+@Composable
+fun StudioScreen() {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+
+    // Input photo (null = create from description only)
+    var inputBytes by remember { mutableStateOf<ByteArray?>(null) }
+    var inputBitmap by remember { mutableStateOf<Bitmap?>(null) }
+    // Result
+    var resultBytes by remember { mutableStateOf<ByteArray?>(null) }
+    var resultBitmap by remember { mutableStateOf<Bitmap?>(null) }
+    var showBefore by remember { mutableStateOf(false) }
+
+    var prompt by rememberSaveable { mutableStateOf("") }
+    var busy by remember { mutableStateOf(false) }
+    var error by remember { mutableStateOf<String?>(null) }
+
+    val prefs = remember { Prefs(context).also { VeniceApi.keyOverride = it.apiKey } }
+    var showSettings by remember { mutableStateOf(false) }
+    var generateModels by remember { mutableStateOf(VeniceApi.fallback(VeniceApi.FALLBACK_GENERATE)) }
+    var editModels by remember { mutableStateOf(VeniceApi.fallback(VeniceApi.FALLBACK_EDIT)) }
+    var modelsError by remember { mutableStateOf<String?>(null) }
+    var generateModel by remember { mutableStateOf(prefs.createModel) }
+    var editModel by remember { mutableStateOf(prefs.editModel) }
+    var reloadTick by remember { mutableIntStateOf(0) }
+
+    val editMode = inputBytes != null
+
+    LaunchedEffect(reloadTick) {
+        modelsError = null
+        runCatching { VeniceApi.listModels("image") }
+            .onSuccess { if (it.isNotEmpty()) generateModels = it }
+            .onFailure { modelsError = it.message }
+        runCatching { VeniceApi.listModels("inpaint") }
+            .onSuccess { if (it.isNotEmpty()) editModels = it }
+            .onFailure { modelsError = it.message }
+    }
+
+    if (showSettings) {
+        androidx.activity.compose.BackHandler { showSettings = false }
+        SettingsScreen(
+            prefs = prefs,
+            createModels = generateModels,
+            editModels = editModels,
+            modelsError = modelsError,
+            onReloadModels = { reloadTick++ },
+            onClose = {
+                generateModel = prefs.createModel
+                editModel = prefs.editModel
+                showSettings = false
+            },
+        )
+        return
+    }
+
+    fun setInput(bytes: ByteArray) {
+        inputBytes = bytes
+        inputBitmap = ImageUtils.decode(bytes)
+        resultBytes = null
+        resultBitmap = null
+        showBefore = false
+    }
+
+    val picker = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri: Uri? ->
+        if (uri != null) {
+            try {
+                setInput(ImageUtils.loadForUpload(context, uri))
+                error = null
+            } catch (e: Exception) {
+                error = "Could not open that photo: ${e.message}"
+            }
+        }
+    }
+    fun pickPhoto() = picker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
+
+    fun doSave() {
+        val bytes = resultBytes ?: return
+        try {
+            val name = ImageUtils.saveToGallery(context, bytes)
+            Toast.makeText(context, "Saved to Pictures/VeniceStudio ($name)", Toast.LENGTH_LONG).show()
+        } catch (e: Exception) {
+            Toast.makeText(context, "Save failed: ${e.message}", Toast.LENGTH_LONG).show()
+        }
+    }
+    val storagePermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { ok ->
+        if (ok) doSave() else Toast.makeText(context, "Storage permission needed to save", Toast.LENGTH_LONG).show()
+    }
+    fun save() {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q &&
+            ContextCompat.checkSelfPermission(context, Manifest.permission.WRITE_EXTERNAL_STORAGE) != PackageManager.PERMISSION_GRANTED
+        ) {
+            storagePermission.launch(Manifest.permission.WRITE_EXTERNAL_STORAGE)
+        } else doSave()
+    }
+
+    fun startJob() {
+        if (prompt.isBlank() || busy) return
+        busy = true
+        error = null
+        scope.launch {
+            try {
+                val bytes = inputBytes
+                val out = if (bytes != null) VeniceApi.edit(editModel, prompt.trim(), bytes)
+                else VeniceApi.generate(generateModel, prompt.trim())
+                val bmp = ImageUtils.decode(out) ?: throw VeniceException("Got a file that isn't an image")
+                resultBytes = out
+                resultBitmap = bmp
+                showBefore = false
+            } catch (e: Exception) {
+                error = e.message ?: e.toString()
+            } finally {
+                busy = false
+            }
+        }
+    }
+
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .systemBarsPadding()
+            .imePadding()
+            .verticalScroll(rememberScrollState())
+            .padding(horizontal = 20.dp, vertical = 16.dp),
+        verticalArrangement = Arrangement.spacedBy(14.dp)
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text("Venice Studio", fontSize = 22.sp, fontWeight = FontWeight.Bold, color = TextMain, modifier = Modifier.weight(1f))
+            if (inputBitmap != null && resultBitmap != null) {
+                SegmentToggle(showBefore) { showBefore = it }
+            }
+            IconButton(onClick = { showSettings = true }) {
+                Icon(Icons.Default.Settings, contentDescription = "Settings", tint = TextMain)
+            }
+        }
+
+        if (!VeniceApi.hasKey) {
+            Text(
+                "No API key yet. Open Settings (gear icon) and paste your Venice key.",
+                color = ErrorRed, fontSize = 14.sp
+            )
+        }
+
+        // Image area
+        val shown: Bitmap? = when {
+            resultBitmap != null && !(showBefore && inputBitmap != null) -> resultBitmap
+            else -> inputBitmap
+        }
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .heightIn(min = 280.dp)
+                .clip(RoundedCornerShape(22.dp))
+                .background(Field)
+                .border(
+                    BorderStroke(if (shown == null) 2.dp else 1.dp, if (shown == null) Color(0xFF3A3E46) else Line),
+                    RoundedCornerShape(22.dp)
+                )
+                .clickable(enabled = !busy && shown == null) { pickPhoto() },
+            contentAlignment = Alignment.Center
+        ) {
+            if (shown != null) {
+                Image(
+                    bitmap = shown.asImageBitmap(),
+                    contentDescription = if (shown === resultBitmap) "Generated image" else "Your photo",
+                    contentScale = ContentScale.FillWidth,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                if (inputBitmap != null && !busy) {
+                    IconButton(
+                        onClick = {
+                            inputBytes = null; inputBitmap = null; showBefore = false
+                        },
+                        modifier = Modifier.align(Alignment.TopEnd).padding(6.dp)
+                            .clip(RoundedCornerShape(50)).background(Color(0xAA000000))
+                    ) { Icon(Icons.Default.Close, contentDescription = "Remove photo", tint = TextMain) }
+                }
+            } else {
+                Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Icon(Icons.Default.Add, contentDescription = null, tint = Accent, modifier = Modifier.size(44.dp))
+                    Text("Tap to add a photo to edit", color = TextMain, fontSize = 17.sp, fontWeight = FontWeight.SemiBold)
+                    Text("or skip it and just describe a new image", color = TextDim, fontSize = 14.sp)
+                }
+            }
+            if (busy) {
+                Box(Modifier.matchParentSize().background(Color(0x99000000)), contentAlignment = Alignment.Center) {
+                    Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        CircularProgressIndicator(color = Accent)
+                        Text(if (editMode) "Editing…" else "Creating…", color = TextMain)
+                    }
+                }
+            }
+        }
+
+        // Result actions
+        if (resultBytes != null && !busy) {
+            Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
+                Button(
+                    onClick = { save() },
+                    modifier = Modifier.weight(1f).height(52.dp),
+                    shape = RoundedCornerShape(14.dp),
+                    colors = ButtonDefaults.buttonColors(containerColor = Accent, contentColor = OnAccent)
+                ) { Text("Download", fontWeight = FontWeight.Bold, fontSize = 16.sp) }
+                OutlinedIcon(Icons.Default.Share, "Share") { resultBytes?.let { ImageUtils.share(context, it) } }
+                OutlinedIcon(Icons.Default.Edit, "Edit this result further") {
+                    resultBytes?.let { bytes ->
+                        val bmp = ImageUtils.decode(bytes)
+                        if (bmp != null) setInput(ImageUtils.toJpeg(bmp))
+                    }
+                }
+            }
+        }
+
+        Text(
+            if (editMode) "What should change in the photo?" else "Describe the image to create",
+            color = TextMain, fontWeight = FontWeight.SemiBold, fontSize = 15.sp
+        )
+        OutlinedTextField(
+            value = prompt,
+            onValueChange = { prompt = it },
+            modifier = Modifier.fillMaxWidth().heightIn(min = 110.dp),
+            placeholder = {
+                Text(
+                    if (editMode) "e.g. make it a rainy night with neon reflections"
+                    else "e.g. a portrait of a woman on a beach at sunset, photorealistic",
+                    color = TextDim
+                )
+            },
+            shape = RoundedCornerShape(16.dp),
+            colors = fieldColors()
+        )
+
+        val currentModel = if (editMode) editModel else generateModel
+        OutlinedButton(
+            onClick = { showSettings = true },
+            shape = RoundedCornerShape(20.dp),
+            border = BorderStroke(1.dp, Line),
+            modifier = Modifier.heightIn(min = 44.dp)
+        ) {
+            Text("Model: ", color = TextDim, fontSize = 14.sp)
+            Text(currentModel, color = TextMain, fontSize = 14.sp)
+            Icon(Icons.Default.ArrowDropDown, contentDescription = null, tint = TextMain)
+        }
+
+        error?.let { Text(it, color = ErrorRed, fontSize = 14.sp) }
+
+        Button(
+            onClick = { startJob() },
+            enabled = prompt.isNotBlank() && !busy,
+            modifier = Modifier.fillMaxWidth().height(56.dp),
+            shape = RoundedCornerShape(16.dp),
+            colors = ButtonDefaults.buttonColors(
+                containerColor = Accent, contentColor = OnAccent,
+                disabledContainerColor = Color(0xFF3A3E46), disabledContentColor = TextDim
+            )
+        ) {
+            Text(if (editMode) "Edit photo" else "Create image", fontSize = 17.sp, fontWeight = FontWeight.Bold)
+        }
+        Spacer(Modifier.height(8.dp))
+    }
+}
+
+@Composable
+private fun OutlinedIcon(icon: androidx.compose.ui.graphics.vector.ImageVector, label: String, onClick: () -> Unit) {
+    OutlinedButton(
+        onClick = onClick,
+        modifier = Modifier.size(52.dp),
+        shape = RoundedCornerShape(14.dp),
+        border = BorderStroke(1.dp, Line),
+        contentPadding = PaddingValues(0.dp)
+    ) { Icon(icon, contentDescription = label, tint = TextMain) }
+}
+
+@Composable
+private fun SegmentToggle(showBefore: Boolean, onChange: (Boolean) -> Unit) {
+    Row(
+        Modifier.clip(RoundedCornerShape(18.dp)).border(1.dp, Line, RoundedCornerShape(18.dp))
+    ) {
+        listOf("Before" to true, "After" to false).forEach { (label, value) ->
+            val selected = showBefore == value
+            Box(
+                Modifier
+                    .background(if (selected) Line else Color.Transparent)
+                    .clickable { onChange(value) }
+                    .padding(horizontal = 14.dp, vertical = 10.dp)
+            ) { Text(label, color = if (selected) TextMain else TextDim, fontSize = 13.sp) }
+        }
+    }
+}
+

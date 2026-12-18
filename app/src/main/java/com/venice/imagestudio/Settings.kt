@@ -1,0 +1,173 @@
+package com.venice.imagestudio
+
+import android.content.Context
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.input.VisualTransformation
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+
+/** Small wrapper around SharedPreferences for the settings. */
+class Prefs(context: Context) {
+    private val sp = context.getSharedPreferences("settings", Context.MODE_PRIVATE)
+
+    var apiKey: String
+        get() = sp.getString("api_key", "") ?: ""
+        set(v) = sp.edit().putString("api_key", v).apply()
+    var createModel: String
+        get() = sp.getString("create_model", VeniceApi.FALLBACK_GENERATE.first()) ?: VeniceApi.FALLBACK_GENERATE.first()
+        set(v) = sp.edit().putString("create_model", v).apply()
+    var editModel: String
+        get() = sp.getString("edit_model", VeniceApi.FALLBACK_EDIT.first()) ?: VeniceApi.FALLBACK_EDIT.first()
+        set(v) = sp.edit().putString("edit_model", v).apply()
+    var uncensoredOnly: Boolean
+        get() = sp.getBoolean("uncensored_only", true)
+        set(v) = sp.edit().putBoolean("uncensored_only", v).apply()
+}
+
+@Composable
+fun SettingsScreen(
+    prefs: Prefs,
+    createModels: List<ModelInfo>,
+    editModels: List<ModelInfo>,
+    modelsError: String?,
+    onReloadModels: () -> Unit,
+    onClose: () -> Unit,
+) {
+    var key by remember { mutableStateOf(prefs.apiKey) }
+    var showKey by remember { mutableStateOf(false) }
+    var uncensoredOnly by remember { mutableStateOf(prefs.uncensoredOnly) }
+    var createModel by remember { mutableStateOf(prefs.createModel) }
+    var editModel by remember { mutableStateOf(prefs.editModel) }
+
+    fun saveAndClose() {
+        prefs.apiKey = key.trim()
+        VeniceApi.keyOverride = key.trim()
+        prefs.uncensoredOnly = uncensoredOnly
+        prefs.createModel = createModel
+        prefs.editModel = editModel
+        onClose()
+    }
+
+    Column(
+        Modifier.fillMaxSize().systemBarsPadding().imePadding()
+            .verticalScroll(rememberScrollState())
+            .padding(horizontal = 20.dp, vertical = 16.dp),
+        verticalArrangement = Arrangement.spacedBy(14.dp)
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text("Settings", fontSize = 22.sp, fontWeight = FontWeight.Bold, color = TextMain, modifier = Modifier.weight(1f))
+            Button(
+                onClick = { saveAndClose() },
+                shape = RoundedCornerShape(14.dp),
+                colors = ButtonDefaults.buttonColors(containerColor = Accent, contentColor = OnAccent)
+            ) { Text("Done", fontWeight = FontWeight.Bold) }
+        }
+
+        // API key
+        Text("Venice API key", color = TextMain, fontWeight = FontWeight.SemiBold, fontSize = 15.sp)
+        Text(
+            if (VeniceApi.hasBuiltInKey) "A key is built into this app. Leave this empty to use it, or paste another key to use that instead."
+            else "No key is built into this app. Paste your Venice API key here.",
+            color = TextDim, fontSize = 13.sp
+        )
+        OutlinedTextField(
+            value = key,
+            onValueChange = { key = it },
+            singleLine = true,
+            placeholder = { Text(if (VeniceApi.hasBuiltInKey) "Using built-in key" else "Paste key", color = TextDim) },
+            visualTransformation = if (showKey) VisualTransformation.None else PasswordVisualTransformation(),
+            trailingIcon = {
+                TextButton(onClick = { showKey = !showKey }) { Text(if (showKey) "Hide" else "Show", color = Accent) }
+            },
+            modifier = Modifier.fillMaxWidth(),
+            shape = RoundedCornerShape(14.dp),
+            colors = fieldColors(),
+        )
+
+        HorizontalDivider(color = Line)
+
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Column(Modifier.weight(1f)) {
+                Text("Uncensored models only", color = TextMain, fontWeight = FontWeight.SemiBold, fontSize = 15.sp)
+                Text("Hide the other models in the lists below", color = TextDim, fontSize = 13.sp)
+            }
+            Switch(
+                checked = uncensoredOnly,
+                onCheckedChange = { uncensoredOnly = it },
+                colors = SwitchDefaults.colors(checkedTrackColor = Accent, checkedThumbColor = OnAccent)
+            )
+        }
+
+        if (modelsError != null) {
+            Text("Couldn't load the model list: $modelsError", color = ErrorRed, fontSize = 13.sp)
+            OutlinedButton(onClick = onReloadModels, border = BorderStroke(1.dp, Line)) { Text("Try again", color = TextMain) }
+        }
+
+        ModelList("Model for creating from a description", createModels, uncensoredOnly, createModel) { createModel = it }
+        ModelList("Model for editing a photo", editModels, uncensoredOnly, editModel) { editModel = it }
+        Spacer(Modifier.height(8.dp))
+    }
+}
+
+@Composable
+private fun ModelList(
+    title: String,
+    all: List<ModelInfo>,
+    uncensoredOnly: Boolean,
+    selected: String,
+    onSelect: (String) -> Unit,
+) {
+    val filtered = all.filter { !uncensoredOnly || it.uncensored || it.id == selected }
+    val shown = if (filtered.isEmpty()) all else filtered
+    Text(title, color = TextMain, fontWeight = FontWeight.SemiBold, fontSize = 15.sp)
+    Column(
+        Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp)).border(1.dp, Line, RoundedCornerShape(16.dp))
+    ) {
+        shown.forEachIndexed { i, m ->
+            val isSel = m.id == selected
+            Row(
+                Modifier.fillMaxWidth()
+                    .background(if (isSel) Color(0xFF2A2116) else Field)
+                    .clickable { onSelect(m.id) }
+                    .heightIn(min = 52.dp)
+                    .padding(horizontal = 14.dp, vertical = 8.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                RadioButton(selected = isSel, onClick = { onSelect(m.id) }, colors = RadioButtonDefaults.colors(selectedColor = Accent))
+                Column(Modifier.weight(1f)) {
+                    Text(m.name, color = TextMain, fontSize = 15.sp)
+                    if (m.name != m.id) Text(m.id, color = TextDim, fontSize = 12.sp)
+                }
+                if (m.uncensored) {
+                    Text(
+                        "Uncensored", color = Accent, fontSize = 11.sp, fontWeight = FontWeight.SemiBold,
+                        modifier = Modifier.border(1.dp, Accent, RoundedCornerShape(10.dp)).padding(horizontal = 8.dp, vertical = 3.dp)
+                    )
+                }
+            }
+            if (i < shown.size - 1) HorizontalDivider(color = Line)
+        }
+    }
+}
+
+@Composable
+fun fieldColors() = OutlinedTextFieldDefaults.colors(
+    focusedBorderColor = Accent, unfocusedBorderColor = Color(0xFF3A3E46),
+    focusedContainerColor = Field, unfocusedContainerColor = Field,
+    focusedTextColor = TextMain, unfocusedTextColor = TextMain, cursorColor = Accent,
+)
