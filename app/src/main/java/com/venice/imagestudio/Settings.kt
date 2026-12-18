@@ -12,14 +12,15 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
+import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.AnnotatedString
+import androidx.activity.compose.BackHandler
 import kotlinx.coroutines.launch
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.input.PasswordVisualTransformation
-import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 
@@ -51,7 +52,7 @@ fun SettingsScreen(
     onClose: () -> Unit,
 ) {
     var key by remember { mutableStateOf(prefs.apiKey) }
-    var showKey by remember { mutableStateOf(false) }
+    val clipboard = LocalClipboardManager.current
     var uncensoredOnly by remember { mutableStateOf(prefs.uncensoredOnly) }
     var createModel by remember { mutableStateOf(prefs.createModel) }
     var editModel by remember { mutableStateOf(prefs.editModel) }
@@ -65,6 +66,9 @@ fun SettingsScreen(
         prefs.editModel = editModel
         onClose()
     }
+
+    // The phone's Back button also saves, same as Done.
+    BackHandler { saveAndClose() }
 
     Column(
         Modifier.fillMaxSize().systemBarsPadding().imePadding()
@@ -88,19 +92,29 @@ fun SettingsScreen(
             else "No key is built into this app. Paste your Venice API key here.",
             color = TextDim, fontSize = 13.sp
         )
+        // A normal text field: long-press gives Select all, Cut, Copy, Paste.
         OutlinedTextField(
             value = key,
             onValueChange = { key = it },
-            singleLine = true,
             placeholder = { Text(if (VeniceApi.hasBuiltInKey) "Using built-in key" else "Paste key", color = TextDim) },
-            visualTransformation = if (showKey) VisualTransformation.None else PasswordVisualTransformation(),
-            trailingIcon = {
-                TextButton(onClick = { showKey = !showKey }) { Text(if (showKey) "Hide" else "Show", color = Accent) }
-            },
             modifier = Modifier.fillMaxWidth(),
             shape = RoundedCornerShape(14.dp),
             colors = fieldColors(),
         )
+        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            OutlinedButton(
+                onClick = { clipboard.getText()?.text?.let { key = VeniceApi.cleanKey(it) } },
+                border = BorderStroke(1.dp, Line), shape = RoundedCornerShape(12.dp), modifier = Modifier.heightIn(min = 44.dp)
+            ) { Text("Paste", color = TextMain) }
+            OutlinedButton(
+                onClick = { if (key.isNotBlank()) clipboard.setText(AnnotatedString(key)) },
+                border = BorderStroke(1.dp, Line), shape = RoundedCornerShape(12.dp), modifier = Modifier.heightIn(min = 44.dp)
+            ) { Text("Copy", color = TextMain) }
+            OutlinedButton(
+                onClick = { key = "" },
+                border = BorderStroke(1.dp, Line), shape = RoundedCornerShape(12.dp), modifier = Modifier.heightIn(min = 44.dp)
+            ) { Text("Clear", color = TextMain) }
+        }
 
         HorizontalDivider(color = Line)
 
@@ -111,7 +125,7 @@ fun SettingsScreen(
             }
             Switch(
                 checked = uncensoredOnly,
-                onCheckedChange = { uncensoredOnly = it },
+                onCheckedChange = { uncensoredOnly = it; prefs.uncensoredOnly = it },
                 colors = SwitchDefaults.colors(checkedTrackColor = Accent, checkedThumbColor = OnAccent)
             )
         }
@@ -125,8 +139,8 @@ fun SettingsScreen(
 
         HorizontalDivider(color = Line)
 
-        ModelList("Model for creating from a description", createModels, uncensoredOnly, createModel) { createModel = it }
-        ModelList("Model for editing a photo", editModels, uncensoredOnly, editModel) { editModel = it }
+        ModelList("Model for creating from a description", createModels, uncensoredOnly, createModel) { createModel = it; prefs.createModel = it }
+        ModelList("Model for editing a photo", editModels, uncensoredOnly, editModel) { editModel = it; prefs.editModel = it }
         Spacer(Modifier.height(8.dp))
     }
 }

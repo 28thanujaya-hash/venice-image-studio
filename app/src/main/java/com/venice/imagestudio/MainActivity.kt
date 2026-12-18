@@ -109,7 +109,6 @@ fun StudioScreen() {
     }
 
     if (showSettings) {
-        androidx.activity.compose.BackHandler { showSettings = false }
         SettingsScreen(
             prefs = prefs,
             createModels = generateModels,
@@ -308,7 +307,7 @@ fun StudioScreen() {
             border = BorderStroke(1.dp, Line),
             modifier = Modifier.heightIn(min = 44.dp)
         ) {
-            Text("Model: ", color = TextDim, fontSize = 14.sp)
+            Text(if (editMode) "Edit model: " else "Create model: ", color = TextDim, fontSize = 14.sp)
             Text(currentModel, color = TextMain, fontSize = 14.sp)
             Icon(Icons.Default.ArrowDropDown, contentDescription = null, tint = TextMain)
         }
