@@ -12,6 +12,8 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
+import androidx.compose.ui.platform.LocalContext
+import kotlinx.coroutines.launch
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
@@ -118,6 +120,10 @@ fun SettingsScreen(
             OutlinedButton(onClick = onReloadModels, border = BorderStroke(1.dp, Line)) { Text("Try again", color = TextMain) }
         }
 
+        UpdateSection()
+
+        HorizontalDivider(color = Line)
+
         ModelList("Model for creating from a description", createModels, uncensoredOnly, createModel) { createModel = it }
         ModelList("Model for editing a photo", editModels, uncensoredOnly, editModel) { editModel = it }
         Spacer(Modifier.height(8.dp))
@@ -171,3 +177,41 @@ fun fieldColors() = OutlinedTextFieldDefaults.colors(
     focusedContainerColor = Field, unfocusedContainerColor = Field,
     focusedTextColor = TextMain, unfocusedTextColor = TextMain, cursorColor = Accent,
 )
+
+@Composable
+private fun UpdateSection() {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    var status by remember { mutableStateOf("You have build ${Updater.currentBuild}.") }
+    var working by remember { mutableStateOf(false) }
+
+    Text("App update", color = TextMain, fontWeight = FontWeight.SemiBold, fontSize = 15.sp)
+    Text(status, color = TextDim, fontSize = 13.sp)
+    OutlinedButton(
+        onClick = {
+            if (working) return@OutlinedButton
+            working = true
+            scope.launch {
+                try {
+                    status = "Checking GitHub…"
+                    val rel = Updater.fetchLatest()
+                    if (rel.build <= Updater.currentBuild) {
+                        status = "You're up to date (build ${Updater.currentBuild})."
+                    } else {
+                        status = "Downloading build ${rel.build}…"
+                        val apk = Updater.download(context, rel.apkUrl)
+                        status = if (Updater.install(context, apk)) "Installing build ${rel.build}…"
+                        else "Allow installs from this app, then tap Check for update again."
+                    }
+                } catch (e: Exception) {
+                    status = "Update failed: ${e.message}"
+                } finally {
+                    working = false
+                }
+            }
+        },
+        border = BorderStroke(1.dp, Line),
+        shape = RoundedCornerShape(14.dp),
+        modifier = Modifier.heightIn(min = 48.dp)
+    ) { Text(if (working) "Working…" else "Check for update", color = TextMain) }
+}

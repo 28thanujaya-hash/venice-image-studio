@@ -38,11 +38,16 @@ jobs:
           name: VeniceStudio-apk
           path: VeniceStudio.apk
 
+      - name: Move the "latest" tag to this commit
+        run: |
+          git tag -f latest
+          git push -f origin latest
+
       - name: Publish to the "latest" release
         uses: softprops/action-gh-release@v2
         with:
           tag_name: latest
-          name: Latest build
+          name: Build ${{ github.run_number }}
           body: "Built from ${{ github.sha }}. Download VeniceStudio.apk below and open it on your phone."
           files: VeniceStudio.apk
           make_latest: true

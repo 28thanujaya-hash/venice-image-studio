@@ -15,7 +15,12 @@ You can also paste a different API key there. Defaults: `lustify-v8` for creatin
 ## Getting the APK
 
 GitHub Actions builds it on every push to `main`.
-Open **Releases → Latest build** and download `VeniceStudio.apk` on your phone.
+Open **Releases → Build N** (tag `latest`) and download `VeniceStudio.apk` on your phone.
+
+## Updating
+
+Settings → **Check for update** compares your build number with the latest GitHub release,
+downloads the new APK and opens Android's installer. The first time, Android asks you to allow installs from Venice Studio.
 
 ## API key
 
