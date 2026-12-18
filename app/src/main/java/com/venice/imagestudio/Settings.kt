@@ -15,6 +15,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.input.VisualTransformation
 import androidx.activity.compose.BackHandler
 import kotlinx.coroutines.launch
 import androidx.compose.ui.Modifier
@@ -53,6 +55,7 @@ fun SettingsScreen(
 ) {
     var key by remember { mutableStateOf(prefs.apiKey) }
     val clipboard = LocalClipboardManager.current
+    var showKey by remember { mutableStateOf(false) }
     var uncensoredOnly by remember { mutableStateOf(prefs.uncensoredOnly) }
     var createModel by remember { mutableStateOf(prefs.createModel) }
     var editModel by remember { mutableStateOf(prefs.editModel) }
@@ -97,6 +100,11 @@ fun SettingsScreen(
             value = key,
             onValueChange = { key = it },
             placeholder = { Text(if (VeniceApi.hasBuiltInKey) "Using built-in key" else "Paste key", color = TextDim) },
+            // Hidden as ••••• by default; Show reveals it.
+            visualTransformation = if (showKey) VisualTransformation.None else PasswordVisualTransformation('*'),
+            trailingIcon = {
+                TextButton(onClick = { showKey = !showKey }) { Text(if (showKey) "Hide" else "Show", color = Accent) }
+            },
             modifier = Modifier.fillMaxWidth(),
             shape = RoundedCornerShape(14.dp),
             colors = fieldColors(),
