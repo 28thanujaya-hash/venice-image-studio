@@ -57,8 +57,9 @@ fun SettingsScreen(
     var editModel by remember { mutableStateOf(prefs.editModel) }
 
     fun saveAndClose() {
-        prefs.apiKey = key.trim()
-        VeniceApi.keyOverride = key.trim()
+        val clean = VeniceApi.cleanKey(key)
+        prefs.apiKey = clean
+        VeniceApi.keyOverride = clean
         prefs.uncensoredOnly = uncensoredOnly
         prefs.createModel = createModel
         prefs.editModel = editModel

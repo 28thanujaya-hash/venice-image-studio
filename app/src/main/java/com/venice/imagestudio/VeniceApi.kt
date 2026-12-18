@@ -20,7 +20,18 @@ object VeniceApi {
     /** Key typed in Settings. If empty, the key built in from the GitHub secret is used. */
     @Volatile var keyOverride: String = ""
 
-    private val apiKey: String get() = keyOverride.trim().ifBlank { BuildConfig.VENICE_API_KEY }
+    private val apiKey: String get() = cleanKey(keyOverride).ifBlank { BuildConfig.VENICE_API_KEY }
+
+    /**
+     * Cleans a pasted key: keeps only the first line, drops a "VENICE_API_KEY=" style prefix,
+     * a "Bearer " prefix, quotes and spaces.
+     */
+    fun cleanKey(raw: String): String {
+        var k = raw.trim().lineSequence().firstOrNull { it.isNotBlank() }?.trim() ?: ""
+        if (k.startsWith("VENICE_API_KEY", ignoreCase = true) && "=" in k) k = k.substringAfter("=")
+        k = k.trim().removePrefix("Bearer ").trim().trim('"', '\'', '`').trim()
+        return k.filterNot { it.isWhitespace() }
+    }
 
     val hasBuiltInKey: Boolean get() = BuildConfig.VENICE_API_KEY.isNotBlank()
 
@@ -117,7 +128,7 @@ object VeniceApi {
             String(body).take(300)
         }
         val hint = when (code) {
-            401 -> "API key rejected. "
+            401 -> "Venice rejected the API key. Open Settings and paste a valid key (only the key itself). "
             402 -> "Not enough Venice credits. "
             422 -> "Venice refused this request. "
             429 -> "Too many requests, wait a moment. "
