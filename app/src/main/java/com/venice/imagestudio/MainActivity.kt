@@ -96,55 +96,32 @@ fun StudioScreen() {
 
     val prefs = remember { Prefs(context).also { VeniceApi.keyOverride = it.apiKey } }
     var showSettings by remember { mutableStateOf(!VeniceApi.hasKey) }
-    var generateModels by remember { mutableStateOf(VeniceApi.fallback(VeniceApi.FALLBACK_GENERATE)) }
-    var editModels by remember { mutableStateOf(VeniceApi.fallback(VeniceApi.FALLBACK_EDIT, 3)) }
-    var modelsError by remember { mutableStateOf<String?>(null) }
-    var generateModel by remember { mutableStateOf(prefs.createModel) }
-    var editModel by remember { mutableStateOf(prefs.editModel) }
+    val catalog = remember { Catalog(prefs) }
     var reloadTick by remember { mutableIntStateOf(0) }
-    var textVideoModels by remember { mutableStateOf(VeniceApi.fallback(VeniceApi.FALLBACK_TEXT_VIDEO)) }
-    var imageVideoModels by remember { mutableStateOf(VeniceApi.fallback(VeniceApi.FALLBACK_IMAGE_VIDEO)) }
-    var textVideoModel by remember { mutableStateOf(prefs.textVideoModel) }
-    var imageVideoModel by remember { mutableStateOf(prefs.imageVideoModel) }
+    val editModels = catalog.list(Task.EDIT)
+    val generateModel = catalog.selected(Task.IMAGE)
+    val editModel = catalog.selected(Task.EDIT)
+    val textVideoModel = catalog.selected(Task.T2V)
+    val imageVideoModel = catalog.selected(Task.I2V)
+    val textVideoModels = catalog.list(Task.T2V)
+    val imageVideoModels = catalog.list(Task.I2V)
+    var soundOn by rememberSaveable { mutableStateOf(true) }
     var videoDuration by rememberSaveable { mutableStateOf("") }
 
     val editMode = inputs.isNotEmpty()
     val maxPhotos = (editModels.firstOrNull { it.id == editModel }?.maxImages ?: 1).coerceIn(1, 10)
 
     LaunchedEffect(reloadTick) {
-        modelsError = null
-        runCatching { VeniceApi.listModels("image") }
-            .onSuccess { if (it.isNotEmpty()) generateModels = it }
-            .onFailure { modelsError = it.message }
-        runCatching { VeniceApi.listModels("inpaint") }
-            .onSuccess { if (it.isNotEmpty()) editModels = it }
-            .onFailure { modelsError = it.message }
-        runCatching { VeniceApi.listModels("video") }
-            .onSuccess { all ->
-                val t = all.filter { "text-to-video" in it.id }
-                val i = all.filter { "image-to-video" in it.id }
-                if (t.isNotEmpty()) textVideoModels = t
-                if (i.isNotEmpty()) imageVideoModels = i
-            }
-            .onFailure { modelsError = it.message }
+        catalog.load()
     }
+    LaunchedEffect(Unit) { catalog.refreshBalance() }
 
     if (showSettings) {
         SettingsScreen(
             prefs = prefs,
-            createModels = generateModels,
-            editModels = editModels,
-            textVideoModels = textVideoModels,
-            imageVideoModels = imageVideoModels,
-            modelsError = modelsError,
+            catalog = catalog,
             onReloadModels = { reloadTick++ },
-            onClose = {
-                generateModel = prefs.createModel
-                editModel = prefs.editModel
-                textVideoModel = prefs.textVideoModel
-                imageVideoModel = prefs.imageVideoModel
-                showSettings = false
-            },
+            onClose = { showSettings = false; scope.launch { catalog.refreshBalance() } },
         )
         return
     }
@@ -250,7 +227,11 @@ fun StudioScreen() {
                     val durations = list.firstOrNull { it.id == model }?.durations.orEmpty()
                     val duration = videoDuration.takeIf { it in durations } ?: durations.firstOrNull() ?: "5s"
                     progressText = "Sending to Venice…"
-                    val job = VeniceApi.queueVideo(model, prompt.trim(), duration, photo)
+                    val info = list.firstOrNull { it.id == model }
+                    if (soundOn && info?.audio == false) throw VeniceException(
+                        "${info?.name} makes videos without sound. Turn Sound off, or pick a model marked Sound in Settings.")
+                    val job = VeniceApi.queueVideo(model, prompt.trim(), duration, photo,
+                        audio = if (info?.audioConfigurable == true) soundOn else null)
                     val started = System.currentTimeMillis()
                     var video: ByteArray? = null
                     while (video == null) {
@@ -270,6 +251,7 @@ fun StudioScreen() {
                 } finally {
                     busy = false
                     progressText = ""
+                    catalog.refreshBalance()
                 }
                 return@launch
             }
@@ -290,6 +272,7 @@ fun StudioScreen() {
                 error = e.message ?: e.toString()
             } finally {
                 busy = false
+                catalog.refreshBalance()
             }
         }
     }
@@ -310,6 +293,15 @@ fun StudioScreen() {
             }
             if ((inputBitmap != null || resultBitmap != null || resultVideo != null) && !busy) {
                 TextButton(onClick = { clearAll() }) { Text("Clear", color = Accent) }
+            }
+            catalog.percent?.let { pct ->
+                Text(
+                    "$pct%",
+                    color = when { pct <= 5 -> ErrorRed; pct <= 20 -> Color(0xFFFFB74D); else -> TextDim },
+                    fontSize = 13.sp, fontWeight = FontWeight.SemiBold,
+                    modifier = Modifier.clip(RoundedCornerShape(10.dp)).clickable { showSettings = true }
+                        .border(1.dp, Line, RoundedCornerShape(10.dp)).padding(horizontal = 8.dp, vertical = 4.dp)
+                )
             }
             IconButton(onClick = { showSettings = true }) {
                 Icon(Icons.Default.Settings, contentDescription = "Settings", tint = TextMain)
@@ -518,6 +510,33 @@ fun StudioScreen() {
                         modifier = Modifier.heightIn(min = 44.dp)
                     ) { Text(d, color = if (sel) Accent else TextMain) }
                 }
+            }
+        }
+
+        if (videoMode) {
+            val vInfo = (if (editMode) imageVideoModels else textVideoModels).firstOrNull { it.id == currentModel }
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.weight(1f)) {
+                    Text("Sound", color = TextMain, fontWeight = FontWeight.SemiBold, fontSize = 15.sp)
+                    Text(
+                        when {
+                            vInfo?.audio == false -> "This model makes silent videos only."
+                            vInfo?.audio == true && vInfo?.audioConfigurable != true -> "This model always adds sound."
+                            vInfo?.audio == true -> "This model can add sound."
+                            else -> "Venice doesn't say if this model makes sound."
+                        },
+                        color = if (vInfo?.audio == false && soundOn) ErrorRed else TextDim, fontSize = 13.sp
+                    )
+                }
+                Switch(
+                    checked = soundOn,
+                    onCheckedChange = {
+                        soundOn = it
+                        if (it && vInfo?.audio == false)
+                            Toast.makeText(context, "${vInfo?.name} can't make sound. Pick a model marked Sound in Settings.", Toast.LENGTH_LONG).show()
+                    },
+                    colors = SwitchDefaults.colors(checkedTrackColor = Accent, checkedThumbColor = OnAccent)
+                )
             }
         }
 

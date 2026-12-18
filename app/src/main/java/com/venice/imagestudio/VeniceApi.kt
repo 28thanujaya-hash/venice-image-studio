@@ -19,6 +19,15 @@ data class ModelInfo(
     val maxImages: Int = 1,
     /** Video only: allowed lengths such as "5s", "10s". */
     val durations: List<String> = emptyList(),
+    /** USD per image / edit, when Venice lists it (video prices come from a quote). */
+    val priceUsd: Double? = null,
+    /** Video only: null = unknown, true = makes sound, false = silent. */
+    val audio: Boolean? = null,
+    /** Video only: sound can be switched on or off. */
+    val audioConfigurable: Boolean = false,
+    /** Video only: "text-to-video", "image-to-video", ... */
+    val modelType: String = "",
+    val resolutions: List<String> = emptyList(),
 )
 
 /** Minimal client for the Venice image API. Uses only the Android SDK (no extra libraries). */
@@ -76,7 +85,10 @@ object VeniceApi {
             val name = spec?.optString("name")?.ifBlank { id } ?: id
             val traits = spec?.optJSONArray("traits")
             val traitText = if (traits == null) "" else (0 until traits.length()).joinToString(" ") { traits.optString(it) }
-            val uncensored = isUncensoredId(id) || "uncensored" in name.lowercase() || "uncensored" in traitText.lowercase()
+            val sets = spec?.optJSONArray("model_sets")
+            val setText = if (sets == null) "" else (0 until sets.length()).joinToString(" ") { sets.optString(it) }
+            val uncensored = isUncensoredId(id) || "uncensored" in name.lowercase() || "uncensored" in traitText.lowercase() ||
+                spec?.optBoolean("uncensored") == true || "uncensored" in setText.lowercase()
             // Venice: constraints.maxInputImages; if missing, 3 (or 1 when combineImages is false).
             val c = spec?.optJSONObject("constraints")
             val maxImages = when {
@@ -89,7 +101,21 @@ object VeniceApi {
             val durArr = c?.optJSONArray("durations")
             val durations = if (durArr == null) emptyList()
             else (0 until durArr.length()).map { durArr.optString(it) }.filter { it.isNotBlank() }
-            ModelInfo(id, name, uncensored, maxImages, durations)
+            val pr = spec?.optJSONObject("pricing")
+            fun usdOf(o: JSONObject?): Double? = o?.optDouble("usd")?.takeIf { !it.isNaN() }
+            val price = usdOf(pr?.optJSONObject("resolutions")?.optJSONObject("1K"))
+                ?: usdOf(pr?.optJSONObject("inpaint"))
+                ?: usdOf(pr?.optJSONObject("generation"))
+            val resArr = c?.optJSONArray("resolutions")
+            val resolutions = if (resArr == null) emptyList() else (0 until resArr.length()).map { resArr.optString(it) }
+            ModelInfo(
+                id, name, uncensored, maxImages, durations,
+                priceUsd = price,
+                audio = if (c != null && c.has("audio")) c.optBoolean("audio") else null,
+                audioConfigurable = c?.optBoolean("audio_configurable") == true,
+                modelType = c?.optString("model_type").orEmpty(),
+                resolutions = resolutions,
+            )
         }
         models.sortedWith(compareBy<ModelInfo>({ !it.uncensored }, { it.id }))
     }
@@ -174,15 +200,47 @@ object VeniceApi {
 
     // ---------- Video ----------
 
+    /** Price in USD of the shortest video of this model at 720p (or its lowest resolution). */
+    fun videoQuote(m: ModelInfo): Double? {
+        val duration = m.durations.firstOrNull { it.endsWith("s") } ?: return null
+        val body = JSONObject().put("model", m.id).put("duration", duration)
+        when {
+            m.resolutions.isEmpty() -> {}
+            "720p" in m.resolutions -> body.put("resolution", "720p")
+            else -> body.put("resolution", m.resolutions.last())
+        }
+        val (code, bytes) = request("POST", "$BASE/video/quote", body)
+        if (code !in 200..299) return null
+        return JSONObject(String(bytes)).optDouble("quote").takeIf { !it.isNaN() }
+    }
+
+    /** Current balance in the currency Venice spends first. */
+    suspend fun balance(): Pair<Double, String> = withContext(Dispatchers.IO) {
+        val (code, bytes) = request("GET", "$BASE/billing/balance", null)
+        if (code !in 200..299) throw VeniceException(errorText(code, bytes))
+        val j = JSONObject(String(bytes))
+        val b = j.optJSONObject("balances") ?: JSONObject()
+        val cur = j.optString("consumptionCurrency").ifBlank { "USD" }.uppercase()
+        val key = when (cur) {
+            "DIEM" -> "diem"
+            "BUNDLED_CREDITS" -> "bundledCredits"
+            "EARNED_CREDITS" -> "earnedCredits"
+            else -> "usd"
+        }
+        val v = b.optDouble(key).takeIf { !it.isNaN() } ?: b.optDouble("usd").takeIf { !it.isNaN() } ?: 0.0
+        v to (if (key == "usd") "USD" else cur)
+    }
+
     data class VideoJob(val queueId: String, val downloadUrl: String?)
 
     /** Starts a video. imageJpeg = first photo for image-to-video, or null for text-to-video. */
-    suspend fun queueVideo(model: String, prompt: String, duration: String, imageJpeg: ByteArray?): VideoJob =
+    suspend fun queueVideo(model: String, prompt: String, duration: String, imageJpeg: ByteArray?, audio: Boolean? = null): VideoJob =
         withContext(Dispatchers.IO) {
             val body = JSONObject()
                 .put("model", model)
                 .put("prompt", prompt)
                 .put("duration", duration)
+            if (audio != null) body.put("audio", audio)
             if (imageJpeg != null) {
                 body.put("image_url", "data:image/jpeg;base64," + Base64.encodeToString(imageJpeg, Base64.NO_WRAP))
             }
