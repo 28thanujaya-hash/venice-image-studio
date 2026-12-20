@@ -115,6 +115,10 @@ fun StudioScreen() {
         catalog.load()
     }
     LaunchedEffect(Unit) { catalog.refreshBalance() }
+    // Start every launch with an empty cache, so no old picture or video file is lying around.
+    LaunchedEffect(Unit) { kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { ImageUtils.clearCache(context) } }
+    var sent by remember { mutableStateOf(VeniceApi.lastSent) }
+    var showSent by remember { mutableStateOf(false) }
 
     if (showSettings) {
         SettingsScreen(
@@ -190,6 +194,8 @@ fun StudioScreen() {
         resultBytes = null; resultBitmap = null
         resultVideo = null; resultVideoBytes = null
         showBefore = false; error = null
+        VeniceApi.lastSent = null; sent = null
+        ImageUtils.clearCache(context)
     }
 
     fun doSave() {
@@ -227,6 +233,7 @@ fun StudioScreen() {
         if (prompt.isBlank() || busy) return
         busy = true
         error = null
+        VeniceApi.lastSent = null; sent = null
         scope.launch {
             if (videoMode) {
                 try {
@@ -259,6 +266,7 @@ fun StudioScreen() {
                     error = e.message ?: e.toString()
                 } finally {
                     busy = false
+                    sent = VeniceApi.lastSent
                     progressText = ""
                     catalog.refreshBalance()
                 }
@@ -281,6 +289,7 @@ fun StudioScreen() {
                 error = e.message ?: e.toString()
             } finally {
                 busy = false
+                sent = VeniceApi.lastSent
                 catalog.refreshBalance()
             }
         }
@@ -579,6 +588,11 @@ fun StudioScreen() {
 
         error?.let { Text(it, color = ErrorRed, fontSize = 14.sp) }
 
+        if (sent != null && !busy) {
+            TextButton(onClick = { showSent = true }) { Text("What was sent to Venice", color = Accent) }
+        }
+        sent?.let { log -> if (showSent) SentDialog(log) { showSent = false } }
+
         Button(
             onClick = { startJob() },
             enabled = prompt.isNotBlank() && !busy,
@@ -673,5 +687,55 @@ private fun VideoPlayer(file: java.io.File) {
             }
         },
         modifier = Modifier.fillMaxWidth().aspectRatio(9f / 16f, matchHeightConstraintsFirst = false)
+    )
+}
+
+/** Shows exactly what the last job sent: read back from the request body, not from the screen. */
+@Composable
+private fun SentDialog(log: SentLog, onClose: () -> Unit) {
+    val time = remember(log) { java.text.SimpleDateFormat("d MMM HH:mm:ss", java.util.Locale.getDefault()).format(java.util.Date(log.time)) }
+    val thumbs = remember(log) {
+        log.images.map { bytes ->
+            val opts = android.graphics.BitmapFactory.Options().apply { inSampleSize = 4 }
+            val bmp = android.graphics.BitmapFactory.decodeByteArray(bytes, 0, bytes.size, opts)
+            val bounds = android.graphics.BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            android.graphics.BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
+            val hash = java.security.MessageDigest.getInstance("SHA-256").digest(bytes)
+                .take(6).joinToString("") { "%02x".format(it) }
+            Triple(bmp, "${bounds.outWidth}×${bounds.outHeight}, ${bytes.size / 1024} KB", hash)
+        }
+    }
+    AlertDialog(
+        onDismissRequest = onClose,
+        confirmButton = { TextButton(onClick = onClose) { Text("Close", color = Accent) } },
+        title = { Text("What was sent to Venice") },
+        text = {
+            Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text("Read back from the exact data the app sent at $time. Nothing else went with it.",
+                    color = TextDim, fontSize = 13.sp)
+                Text("Sent to: ${log.endpoint}  (${log.bodyBytes / 1024} KB in total)", fontSize = 13.sp)
+                Text("Photos sent: ${log.images.size}", fontWeight = FontWeight.SemiBold)
+                thumbs.forEachIndexed { i, (bmp, size, hash) ->
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                        if (bmp != null) Image(bmp.asImageBitmap(), contentDescription = "Sent photo ${i + 1}",
+                            contentScale = ContentScale.Crop,
+                            modifier = Modifier.size(96.dp).clip(RoundedCornerShape(10.dp)))
+                        Column {
+                            Text("Photo ${i + 1}" + if (i == 0 && log.images.size > 1) " (edited)" else "", fontSize = 13.sp)
+                            Text(size, color = TextDim, fontSize = 12.sp)
+                            Text("ID $hash", color = TextDim, fontSize = 12.sp)
+                        }
+                    }
+                }
+                Text("Everything else in the request", fontWeight = FontWeight.SemiBold)
+                log.fields.forEach { (k, v) ->
+                    Text("$k: $v", fontSize = 13.sp)
+                }
+                Text("Venice replied: HTTP ${log.responseCode}", fontWeight = FontWeight.SemiBold)
+                log.responseHeaders.forEach { (k, v) ->
+                    Text("$k: ${runCatching { java.net.URLDecoder.decode(v, "UTF-8") }.getOrDefault(v)}", color = TextDim, fontSize = 12.sp)
+                }
+            }
+        }
     )
 }

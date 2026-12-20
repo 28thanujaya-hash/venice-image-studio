@@ -77,10 +77,17 @@ object ImageUtils {
         return name
     }
 
+    /** Deletes every file the app has put in its cache (shared pictures, videos, downloaded updates). */
+    fun clearCache(context: Context, keep: File? = null) {
+        context.cacheDir.walkBottomUp().forEach { f ->
+            if (f != context.cacheDir && f != keep && f != keep?.parentFile) f.delete()
+        }
+    }
+
     /** Writes a video to the app cache so it can be played. */
     fun videoToCache(context: Context, bytes: ByteArray): File {
         val dir = File(context.cacheDir, "shared").apply { mkdirs() }
-        return File(dir, "venice_video.mp4").apply { writeBytes(bytes) }
+        return File(dir, "venice_video_${System.currentTimeMillis()}.mp4").apply { writeBytes(bytes) }
     }
 
     /** Saves to Movies/VeniceStudio on the phone. Returns the file name. */
@@ -125,7 +132,8 @@ object ImageUtils {
     fun share(context: Context, bytes: ByteArray) {
         val (ext, mime) = extensionOf(bytes)
         val dir = File(context.cacheDir, "shared").apply { mkdirs() }
-        val file = File(dir, "venice_share.$ext")
+        // A new name each time, so the app you share to can't show an older picture it cached under the same link.
+        val file = File(dir, "venice_share_${System.currentTimeMillis()}.$ext")
         file.writeBytes(bytes)
         val uri = FileProvider.getUriForFile(context, context.packageName + ".files", file)
         val intent = Intent(Intent.ACTION_SEND).apply {

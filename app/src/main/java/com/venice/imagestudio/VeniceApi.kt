@@ -11,6 +11,20 @@ import java.net.URL
 
 class VeniceException(message: String) : IOException(message)
 
+/**
+ * A copy of exactly what the app last sent to Venice for a picture or video job,
+ * rebuilt from the request body itself (not from the screen), plus Venice's reply headers.
+ */
+class SentLog(
+    val time: Long,
+    val endpoint: String,
+    val fields: List<Pair<String, String>>,
+    val images: List<ByteArray>,
+    val bodyBytes: Int,
+    var responseCode: Int = 0,
+    var responseHeaders: List<Pair<String, String>> = emptyList(),
+)
+
 /** maxImages = how many photos an edit model can take at once (1 for create models). */
 data class ModelInfo(
     val id: String,
@@ -177,6 +191,7 @@ object VeniceApi {
             .put("prompt", prompt)
             .put("image", Base64.encodeToString(imageJpeg, Base64.NO_WRAP))
             .put("safe_mode", false)
+            .put("enhance_prompt", false)
             .put("output_format", "png")
         val (code, bytes) = request("POST", "$BASE/image/edit", body)
         if (code !in 200..299) throw VeniceException(errorText(code, bytes))
@@ -192,6 +207,7 @@ object VeniceApi {
             .put("prompt", prompt)
             .put("images", arr)
             .put("safe_mode", false)
+            .put("enhance_prompt", false)
             .put("output_format", "png")
         val (code, bytes) = request("POST", "$BASE/image/multi-edit", body)
         if (code !in 200..299) throw VeniceException(errorText(code, bytes))
@@ -305,9 +321,38 @@ object VeniceApi {
         return code to bytes
     }
 
+    private val JOB_PATHS = listOf("/image/edit", "/image/multi-edit", "/image/generate", "/video/queue")
+
+    /** What the app last sent for a picture or video job. Only kept in memory. */
+    @Volatile var lastSent: SentLog? = null
+
+    private fun decodeB64(s: String): ByteArray? = try {
+        Base64.decode(s.substringAfter("base64,"), Base64.DEFAULT)
+    } catch (e: Exception) { null }
+
+    /** Reads the photos back out of the exact JSON body that is about to be sent. */
+    private fun makeLog(url: String, json: JSONObject): SentLog {
+        val images = mutableListOf<ByteArray>()
+        val fields = mutableListOf<Pair<String, String>>()
+        json.keys().forEach { k ->
+            when (k) {
+                "image", "image_url" -> decodeB64(json.optString(k))?.let { images.add(it) }
+                    .also { fields.add(k to "(photo ${images.size})") }
+                "images" -> {
+                    val arr = json.optJSONArray(k) ?: JSONArray()
+                    for (i in 0 until arr.length()) decodeB64(arr.optString(i))?.let { images.add(it) }
+                    fields.add(k to "(${arr.length()} photo(s))")
+                }
+                else -> fields.add(k to json.opt(k).toString())
+            }
+        }
+        return SentLog(System.currentTimeMillis(), url.substringAfter("/api/v1"), fields, images, json.toString().length)
+    }
+
     /** Like request, but also returns the response content type. */
     private fun requestTyped(method: String, url: String, json: JSONObject?, key: String = apiKey): Triple<Int, String, ByteArray> {
         val conn = URL(url).openConnection() as HttpURLConnection
+        val log = if (json != null && JOB_PATHS.any { url.endsWith(it) }) makeLog(url, json) else null
         try {
             conn.requestMethod = method
             conn.connectTimeout = 30_000
@@ -321,6 +366,13 @@ object VeniceApi {
                 conn.outputStream.use { it.write(json.toString().toByteArray()) }
             }
             val code = conn.responseCode
+            if (log != null) {
+                log.responseCode = code
+                log.responseHeaders = conn.headerFields.orEmpty()
+                    .filterKeys { it != null && (it.startsWith("x-", true) || it.equals("content-type", true)) }
+                    .map { (k, v) -> k to v.joinToString(", ") }
+                lastSent = log
+            }
             val stream = if (code in 200..299) conn.inputStream else conn.errorStream
             val bytes = stream?.use { it.readBytes() } ?: ByteArray(0)
             return Triple(code, conn.contentType ?: "", bytes)
