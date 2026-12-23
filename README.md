@@ -2,7 +2,7 @@
 
 A very simple Android app for the [Venice API](https://docs.venice.ai):
 
-- **Create**: type a description, tap **Create image**.
+- **Create**: type a description, tap **Create image**. Optionally list **Things to avoid** (sent as `negative_prompt`; some models ignore it).
 - **Edit**: add a photo, describe the change, tap **Edit photo**.
 - **Download** saves the result to `Pictures/VeniceStudio`. You can also share it, or edit the result again.
 

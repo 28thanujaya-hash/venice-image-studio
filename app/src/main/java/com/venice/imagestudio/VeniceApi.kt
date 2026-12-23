@@ -42,6 +42,8 @@ data class ModelInfo(
     /** Video only: "text-to-video", "image-to-video", ... */
     val modelType: String = "",
     val resolutions: List<String> = emptyList(),
+    /** Longest prompt the model takes, when Venice lists it. Also applies to the negative prompt. */
+    val promptLimit: Int? = null,
 )
 
 /** Minimal client for the Venice image API. Uses only the Android SDK (no extra libraries). */
@@ -129,6 +131,7 @@ object VeniceApi {
                 audioConfigurable = c?.optBoolean("audio_configurable") == true,
                 modelType = c?.optString("model_type").orEmpty(),
                 resolutions = resolutions,
+                promptLimit = c?.optInt("promptCharacterLimit")?.takeIf { it > 0 },
             )
         }
         models.sortedWith(compareBy<ModelInfo>({ !it.uncensored }, { it.id }))
@@ -158,14 +161,21 @@ object VeniceApi {
         }
     }
 
-    /** Creates a new image from a text description. Returns image bytes. */
-    suspend fun generate(model: String, prompt: String): ByteArray = withContext(Dispatchers.IO) {
+    /** Venice's overall limit for a prompt or negative prompt; a model can have a lower one. */
+    const val MAX_PROMPT = 7500
+
+    /**
+     * Creates a new image from a text description. Returns image bytes.
+     * avoid = things to keep out of the picture (Venice's negative_prompt). Models that don't use it ignore it.
+     */
+    suspend fun generate(model: String, prompt: String, avoid: String = ""): ByteArray = withContext(Dispatchers.IO) {
         val base = JSONObject()
             .put("model", model)
             .put("prompt", prompt)
             .put("safe_mode", false)
             .put("format", "png")
             .put("return_binary", true)
+        if (avoid.isNotBlank()) base.put("negative_prompt", avoid.trim())
 
         // Models size images differently: some take width/height, others aspect_ratio.
         // Try each style in turn and keep the first one the model accepts.
