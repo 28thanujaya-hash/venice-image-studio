@@ -91,6 +91,8 @@ fun StudioScreen() {
     var progressText by remember { mutableStateOf("") }
 
     var prompt by rememberSaveable { mutableStateOf("") }
+    // Optional, only used when creating a picture from a description.
+    var avoid by rememberSaveable { mutableStateOf("") }
     var busy by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
 
@@ -276,8 +278,13 @@ fun StudioScreen() {
                 val photos = inputs.map { it.bytes }
                 if (photos.size > maxPhotos) throw VeniceException(
                     "The edit model $editModel takes up to $maxPhotos photo(s). Remove some, or pick another model in Settings.")
+                if (photos.isEmpty()) {
+                    val limit = catalog.info(Task.IMAGE, generateModel)?.promptLimit ?: VeniceApi.MAX_PROMPT
+                    if (avoid.trim().length > limit) throw VeniceException(
+                        "\"Things to avoid\" is too long for this model. Keep it to $limit characters or fewer.")
+                }
                 val out = when {
-                    photos.isEmpty() -> VeniceApi.generate(generateModel, prompt.trim())
+                    photos.isEmpty() -> VeniceApi.generate(generateModel, prompt.trim(), avoid)
                     photos.size == 1 -> VeniceApi.edit(editModel, prompt.trim(), photos[0])
                     else -> VeniceApi.multiEdit(editModel, prompt.trim(), photos)
                 }
@@ -487,6 +494,19 @@ fun StudioScreen() {
             shape = RoundedCornerShape(16.dp),
             colors = fieldColors()
         )
+
+        if (!videoMode && !editMode) {
+            Text("Things to avoid (optional)", color = TextMain, fontWeight = FontWeight.SemiBold, fontSize = 15.sp)
+            OutlinedTextField(
+                value = avoid,
+                onValueChange = { avoid = it },
+                modifier = Modifier.fillMaxWidth(),
+                placeholder = { Text("e.g. blurry, extra fingers, text, watermark", color = TextDim) },
+                shape = RoundedCornerShape(16.dp),
+                colors = fieldColors()
+            )
+            Text("Works with Lustify and some other models. The rest ignore it.", color = TextDim, fontSize = 12.sp)
+        }
 
         val currentModel = when {
             videoMode && editMode -> imageVideoModel
